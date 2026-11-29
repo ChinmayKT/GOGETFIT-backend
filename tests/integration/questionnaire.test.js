@@ -128,7 +128,7 @@ test('a draft is created with incomplete answers', async () => {
   assert.equal(q.status, 'draft');
   assert.equal(q.submittedAt, null);
   assert.deepEqual(q.answers, { gender: 'Male', age: '31' });
-  assert.equal(q.schemaVersion, 1);
+  assert.equal(q.schemaVersion, 2);
   assert.ok(q.questionnaireId);
   assert.ok(q.createdAt);
   assert.ok(q.updatedAt);
@@ -213,6 +213,16 @@ test('a male member may submit without the two female-only answers', async () =>
   assert.equal(res.body.data.questionnaire.answers.moodSwings, undefined);
 });
 
+test('height: feet and inches are accepted, including 10 and 11 inches; older decimal feet still are', async () => {
+  const enrollment = await seedEnrollment();
+
+  for (const height of [`4'10"`, `4'11"`, `5'0"`, `5'10"`, `5'11"`, `6'0"`, `4'0"`, `8'0"`, '5.7']) {
+    const res = await save(enrollment._id, { answers: { height }, status: 'draft' });
+    assert.ok([200, 201].includes(res.status), `${height}: ${JSON.stringify(res.body)}`);
+    assert.equal(res.body.data.questionnaire.answers.height, height, 'stored exactly as sent');
+  }
+});
+
 test('invalid keys, types and option values are refused', async () => {
   const enrollment = await seedEnrollment();
 
@@ -222,6 +232,9 @@ test('invalid keys, types and option values are refused', async () => {
     [{ answers: { trainingLevel: '7' } }, 'whole number'],
     [{ answers: { trainingLevel: 11 } }, 'between 0 and 10'],
     [{ answers: { height: '170' } }, 'height'],
+    [{ answers: { height: `5'12"` } }, 'height'],
+    [{ answers: { height: '5.10' } }, 'height'],
+    [{ answers: { height: `8'1"` } }, 'height'],
     [{ answers: { allergies: 'x'.repeat(201) } }, '200 characters'],
     [{ answers: {}, status: 'archived' }, 'status'],
     [{ answers: [] }, 'answers must be an object'],
@@ -249,7 +262,7 @@ test('the questionnaire is read back with everything the app needs', async () =>
   const q = res.body.data.questionnaire;
   assert.equal(q.enrollmentId, String(enrollment._id));
   assert.equal(q.coachId, String(coach._id));
-  assert.equal(q.schemaVersion, 1);
+  assert.equal(q.schemaVersion, 2);
   assert.equal(q.status, 'submitted');
   assert.equal(q.answers.injuries, 'None');
   assert.ok(q.submittedAt);

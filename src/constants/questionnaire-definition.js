@@ -18,8 +18,13 @@
  * question's wording later never rewrites what a member actually answered.
  */
 
-/** Bump when a question is added, removed, retyped, or its options change. */
-export const QUESTIONNAIRE_SCHEMA_VERSION = 1;
+import { heightsDecimalFeet, heightsFeetInches } from '../utils/height.js';
+
+/**
+ * Bump when a question is added, removed, retyped, or its options change.
+ * 2: height is asked in feet and inches (`5'10"`); decimal feet still accepted.
+ */
+export const QUESTIONNAIRE_SCHEMA_VERSION = 2;
 
 export const QUESTIONNAIRE_STEPS = ['basics', 'nutrition', 'fitness', 'health', 'goals'];
 
@@ -36,8 +41,10 @@ export const QUESTION_TYPES = {
  * accepted set is identical rather than merely similar. All three are stored as
  * STRINGS because the wheels store the label the member scrolled to.
  *
- * Height is decimal FEET (`5.7`), not centimetres - the app shows cm only as a
- * sub-label and never stores it.
+ * Height is feet and inches as shown (`5'10"`, 4'0" - 8'0"), not centimetres -
+ * the app shows cm only as a sub-label and never stores it. Answers from the
+ * older decimal-feet wheel ("4.0" - "8.0", read as decimal feet) are still
+ * accepted as `legacyOptions` (see utils/height.js).
  */
 const ages = () => {
   const out = [];
@@ -45,11 +52,6 @@ const ages = () => {
   return out;
 };
 
-const heightsFeet = () => {
-  const out = [];
-  for (let f = 40; f <= 80; f += 1) out.push((f / 10).toFixed(1));
-  return out;
-};
 
 const weightsKg = () => {
   const out = [];
@@ -81,7 +83,16 @@ export const QUESTIONNAIRE_QUESTIONS = [
   // --- 1. Basic Information ---------------------------------------------
   { key: 'gender', step: 'basics', label: 'Gender', type: QUESTION_TYPES.SINGLE_CHOICE, options: ['Male', 'Female'], required: true },
   { key: 'age', step: 'basics', label: 'Age (Years)', type: QUESTION_TYPES.WHEEL, options: ages(), required: true },
-  { key: 'height', step: 'basics', label: 'Height (ft)', type: QUESTION_TYPES.WHEEL, options: heightsFeet(), required: true },
+  {
+    key: 'height',
+    step: 'basics',
+    label: 'Height (ft/in)',
+    type: QUESTION_TYPES.WHEEL,
+    options: heightsFeetInches(),
+    // The decimal-feet wheel's values, still accepted from older app builds.
+    legacyOptions: heightsDecimalFeet(),
+    required: true,
+  },
   { key: 'weight', step: 'basics', label: 'Weight (kg)', type: QUESTION_TYPES.WHEEL, options: weightsKg(), required: true },
   {
     key: 'goal',

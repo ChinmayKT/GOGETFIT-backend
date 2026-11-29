@@ -6,6 +6,7 @@ import User from '../models/user.model.js';
 import { calculateAge } from '../utils/age.js';
 import { businessDayOf, isCalendarDay } from '../utils/business-date.js';
 import { ERROR_CODES, badRequest, conflict, notFound, tooManyRequests } from '../utils/errors.js';
+import { questionnaireHeightCm } from '../utils/height.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
 import { planAccessOf, planNotActive } from './plan-lifecycle.service.js';
 import { rewardDailyUpdateSafely } from './rewards.service.js';
@@ -64,7 +65,8 @@ export const totalsOf = (calorieOut, calorieIn) => {
 
 /**
  * Who the figures were worked out for: the questionnaire on the member's
- * enrollment (as the app shows it - height asked in feet, kept in whole cm),
+ * enrollment (as the app shows it - height asked in feet and inches, or
+ * decimal feet on older answers, kept in whole cm),
  * else their profile. A snapshot only; nothing is written back.
  */
 export const profileSnapshot = async (user, enrollmentId) => {
@@ -76,12 +78,12 @@ export const profileSnapshot = async (user, enrollmentId) => {
     return Number.isFinite(n) ? n : null;
   };
   const gender = String(answer('gender') ?? user.profile?.gender ?? '').toLowerCase();
-  const feet = number(answer('height'));
+  const heightCm = questionnaireHeightCm(answer('height'));
   return {
     name: user.profile?.name ?? null,
     gender: gender === 'male' || gender === 'female' ? gender : null,
     age: number(answer('age')) ?? calculateAge(user.profile?.dateOfBirth) ?? user.profile?.age ?? null,
-    heightCm: feet !== null ? Math.round(feet * 30.48) : (user.profile?.fitnessProfile?.height ?? null),
+    heightCm: heightCm !== null ? Math.round(heightCm) : (user.profile?.fitnessProfile?.height ?? null),
   };
 };
 

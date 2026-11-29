@@ -39,7 +39,7 @@ const validateOneAnswer = (question, value) => {
       if (typeof value !== 'string') {
         throw invalid(`${question.key} must be a string`);
       }
-      if (!question.options.includes(value)) {
+      if (!question.options.includes(value) && !question.legacyOptions?.includes(value)) {
         // Wheels have hundreds of values; naming them all would be unreadable
         // and would leak nothing useful. Choices are short, so they are listed.
         const detail =
