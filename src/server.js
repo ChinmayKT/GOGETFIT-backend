@@ -13,6 +13,8 @@ import FoodLog from './models/food-log.model.js';
 import WorkoutPlan from './models/workout-plan.model.js';
 import WeeklyUpdate from './models/weekly-update.model.js';
 import CoachMonthlyCapacity from './models/coach-monthly-capacity.model.js';
+import CallRequest from './models/call-request.model.js';
+import RevokedToken from './models/revoked-token.model.js';
 import { ensureTalksIndexes } from './models/talks.models.js';
 
 /**
@@ -34,8 +36,12 @@ const ensureIndexes = async () => {
     WeeklyUpdate.syncIndexes(),
     // One capacity record per coach per month.
     CoachMonthlyCapacity.syncIndexes(),
+    // Callback Requests: one request per member and idempotency key.
+    CallRequest.syncIndexes(),
     // TALKS: one engagement per account and talk, one event per kind and day.
     ensureTalksIndexes(),
+    // Logged-out pre-session tokens vanish once they would have expired (TTL).
+    RevokedToken.syncIndexes(),
   ]);
   logger.info('MongoDB indexes verified');
 };

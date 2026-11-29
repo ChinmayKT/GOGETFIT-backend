@@ -170,6 +170,15 @@ const userSchema = new mongoose.Schema(
       },
     },
     status: { type: String, enum: ['active', 'inactive', 'blocked'], default: 'active' },
+    /**
+     * The one mobile-app session (auth_sessions _id) allowed to use this
+     * account - customers and coaches alike. Each OTP login replaces it, so
+     * the previous phone is refused on its next request; logout clears it.
+     * Admin Portal sessions are not limited by it. Null until the first login
+     * after single-device sign-in shipped (no backfill needed, no index:
+     * it is only ever read on the user document already loaded).
+     */
+    activeAppSessionId: { type: mongoose.Schema.Types.ObjectId, default: null },
     migration: { type: migrationSchema, default: () => ({}) },
     /**
      * Present ONLY on accounts that can sign in with a password, i.e. portal

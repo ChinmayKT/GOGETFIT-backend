@@ -13,6 +13,8 @@ export const ERROR_CODES = {
   OTP_DELIVERY_FAILED: 'OTP_DELIVERY_FAILED',
   UNAUTHORIZED: 'UNAUTHORIZED',
   TOKEN_INVALID: 'TOKEN_INVALID',
+  // A token whose device session has been logged out.
+  SESSION_REVOKED: 'SESSION_REVOKED',
   FORBIDDEN: 'FORBIDDEN',
   INVALID_CREDENTIALS: 'INVALID_CREDENTIALS',
   ACCOUNT_LOCKED: 'ACCOUNT_LOCKED',
@@ -123,6 +125,14 @@ export const ERROR_CODES = {
   TALK_FEATURED_LIMIT: 'TALK_FEATURED_LIMIT',
   TALK_NOT_READY: 'TALK_NOT_READY',
   TALK_PUBLISHED: 'TALK_PUBLISHED',
+  // Callback Requests: nothing in the cart to ask about; an unknown request;
+  // completing a call already done; reopening one that is not done.
+  CART_EMPTY: 'CART_EMPTY',
+  CALL_REQUEST_NOT_FOUND: 'CALL_REQUEST_NOT_FOUND',
+  CALL_ALREADY_DONE: 'CALL_ALREADY_DONE',
+  CALL_NOT_DONE: 'CALL_NOT_DONE',
+  // A member may have only one NOT_DONE callback request at a time.
+  CALL_REQUEST_PENDING: 'CALL_REQUEST_PENDING',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 };
 
@@ -148,6 +158,6 @@ export const forbidden = (code, message) => new AppError(403, code, message);
  * free diet plans has to be told the diet type and the target, not just "404".
  */
 export const notFound = (code, message, details) => new AppError(404, code, message, details);
-export const conflict = (code, message) => new AppError(409, code, message);
+export const conflict = (code, message, details) => new AppError(409, code, message, details);
 export const tooManyRequests = (code, message, details) =>
   new AppError(429, code, message, details);

@@ -11,6 +11,7 @@ import { getMyWorkoutPlan, getMyWorkoutPlans } from '../controllers/workout-plan
 import { getMyFoodLog, getMyFoodLogHistory, putMyFoodLog, putMyFoodLogMealImage } from '../controllers/food-log.controller.js';
 import { getMyDailyUpdate, getMyDailyUpdates, getMyRewards, putMyDailyUpdate } from '../controllers/daily-update.controller.js';
 import { getMySavedPosts } from '../controllers/feed.controller.js';
+import { getMyDailyGraphStats, getMyWeeklyGraphStats } from '../controllers/graph-stats.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
 import { rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
 import {
@@ -62,6 +63,9 @@ router.get('/me/daily-updates', requireAuth, getMyDailyUpdates);
 router.get('/me/daily-updates/:date', requireAuth, getMyDailyUpdate);
 router.put('/me/daily-updates/:date', requireAuth, putMyDailyUpdate);
 router.get('/me/rewards', requireAuth, getMyRewards);
+// Graph Stats: the member's complete Daily / Weekly history as chart points.
+router.get('/me/graph-stats/daily', requireAuth, getMyDailyGraphStats);
+router.get('/me/graph-stats/weekly', requireAuth, getMyWeeklyGraphStats);
 // The Feed posts this account saved (private).
 router.get('/me/saved-posts', requireAuth, getMySavedPosts);
 router.patch('/me/profile', requireAuth, patchProfile);

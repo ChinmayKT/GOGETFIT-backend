@@ -178,9 +178,13 @@ test('the questionnaire collection is never queried: exactly coach, enrollment a
   }
 
   assert.equal(queried.some((q) => q.startsWith('questionnaires')), false, queried.join(', '));
-  // Auth reads the signed-in user; the service then reads the coach, the
-  // enrollment and the member - one profile read, nothing else.
-  assert.deepEqual(queried.map((q) => q.split('.')[0]), ['users', 'coaches', 'enrolledclients', 'users']);
+  // Auth checks the token (this test token predates sessions: the
+  // revoked-token list and whether an app session has replaced it, in
+  // parallel) and reads the signed-in user; the service then reads the
+  // coach, the enrollment and the member - one profile read, nothing else.
+  const collections = queried.map((q) => q.split('.')[0]);
+  assert.deepEqual(collections.slice(0, 2).sort(), ['auth_sessions', 'revoked_tokens']);
+  assert.deepEqual(collections.slice(2), ['users', 'coaches', 'enrolledclients', 'users']);
 });
 
 test('values outside the app\'s vocabulary are treated as missing', async () => {

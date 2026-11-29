@@ -88,6 +88,12 @@ import {
   putWorkoutMedia,
 } from '../controllers/workout.controller.js';
 import { getAdminCartItems } from '../controllers/admin-cart.controller.js';
+import {
+  getAdminCallRequest,
+  getAdminCallRequests,
+  patchCompleteCallRequest,
+  patchReopenCallRequest,
+} from '../controllers/call-request.controller.js';
 import { getUserQuestionnairesForAdmin } from '../controllers/questionnaire.controller.js';
 import { getUserBodyMetricsForAdmin } from '../controllers/body-metrics.controller.js';
 import { getUserWorkoutPlansForAdmin } from '../controllers/workout-plan.controller.js';
@@ -174,6 +180,12 @@ router.delete('/free-diet-plans/:id', deleteFreeDietPlan);
 // leave this list on their own - the purchase flips the cart item's status in
 // the same transaction that creates the enrollment.
 router.get('/cart-items', getAdminCartItems);
+// Callback Requests: members who asked to be called about their cart. Only
+// complete / reopen change callStatus.
+router.get('/call-requests', getAdminCallRequests);
+router.get('/call-requests/:id', getAdminCallRequest);
+router.patch('/call-requests/:id/complete', patchCompleteCallRequest);
+router.patch('/call-requests/:id/reopen', patchReopenCallRequest);
 
 router.get('/enrolled-clients', getEnrolledClients);
 router.post('/enrolled-clients', postEnrolledClient);

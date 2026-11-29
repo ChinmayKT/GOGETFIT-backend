@@ -8,7 +8,7 @@ import { validateAdminLogin, validateCreateUser, validateUpdateUser, validateUse
 export const postAdminLogin = async (req, res, next) => {
   try {
     const { email, password } = validateAdminLogin(req.body);
-    const result = await loginWithPassword(email, password);
+    const result = await loginWithPassword(email, password, new Date(), { userAgent: req.get('user-agent') });
 
     res.status(200).json({
       success: true,

@@ -3,7 +3,7 @@ import logger from '../config/logger.js';
 import User from '../models/user.model.js';
 import { ROLE_ADMIN, hasRole } from '../constants/roles.js';
 import { ERROR_CODES, unauthorized } from '../utils/errors.js';
-import { signUserToken } from '../utils/jwt.js';
+import { openSession } from './auth-session.service.js';
 import { verifyPassword } from '../utils/password.js';
 import { refreshAge } from './user.service.js';
 import { toAdminUser } from './admin.service.js';
@@ -78,7 +78,7 @@ const registerSuccess = (user, now) =>
  * decided here - the token grants no privilege by itself; requireRole('admin')
  * re-reads the stored roles on every subsequent request.
  */
-export const loginWithPassword = async (email, password, now = new Date()) => {
+export const loginWithPassword = async (email, password, now = new Date(), { userAgent = null } = {}) => {
   // passwordHash is select:false on the schema, so it must be asked for.
   const user = await User.findOne(emailQuery(email)).select('+auth.passwordHash');
 
@@ -99,5 +99,7 @@ export const loginWithPassword = async (email, password, now = new Date()) => {
   const age = await refreshAge(user);
   logger.info(`Admin logged in: ${user._id}`);
 
-  return { token: signUserToken(user), user: toAdminUser(user, age) };
+  // Admin Portal sessions keep an expiry (env.jwt.adminExpiresIn).
+  const { token } = await openSession(user, { kind: 'admin', userAgent });
+  return { token, user: toAdminUser(user, age) };
 };

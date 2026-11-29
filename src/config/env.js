@@ -24,7 +24,10 @@ export const env = {
 
   jwt: {
     secret: process.env.JWT_SECRET,
-    expiresIn: process.env.JWT_EXPIRES_IN || '30d',
+    // App (OTP) tokens never expire: a session lasts until that device logs
+    // out or the account is blocked. Only Admin Portal tokens expire - set
+    // by ADMIN_JWT_EXPIRES_IN, else the old JWT_EXPIRES_IN, else 30 days.
+    adminExpiresIn: process.env.ADMIN_JWT_EXPIRES_IN || process.env.JWT_EXPIRES_IN || '30d',
   },
 
   otp: {

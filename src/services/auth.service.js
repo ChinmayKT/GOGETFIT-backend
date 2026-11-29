@@ -2,7 +2,7 @@ import env from '../config/env.js';
 import logger from '../config/logger.js';
 import { AppError, ERROR_CODES, notFound } from '../utils/errors.js';
 import { PhoneNormalizationError, normalizePhone, parsePhone } from '../utils/phone.js';
-import { signUserToken } from '../utils/jwt.js';
+import { openSession } from './auth-session.service.js';
 import { deliverOtp } from './otp-delivery.service.js';
 import { consumeIpRequest, reservePhoneRequest } from './otp-limit.service.js';
 import { activateOtp, discardOtp, issueOtp, verifyOtp } from './otp.service.js';
@@ -100,7 +100,7 @@ export const requestOtp = async (rawPhone, countryIso, { ip, now = new Date() } 
  * Step 2: verify the code, then resolve the user.
  * Existing user -> log in. Unknown phone -> create only now, if allowed.
  */
-export const verifyOtpAndLogin = async (rawPhone, code, countryIso) => {
+export const verifyOtpAndLogin = async (rawPhone, code, countryIso, { userAgent = null } = {}) => {
   const { normalized, details, existing } = await resolveLoginPhone(rawPhone, countryIso);
 
   await verifyOtp(normalized, code);
@@ -121,9 +121,11 @@ export const verifyOtpAndLogin = async (rawPhone, code, countryIso) => {
   }
 
   const age = await refreshAge(user);
+  // A new device session: its token has no expiry (see auth-session.service).
+  const { token } = await openSession(user, { kind: 'app', userAgent });
 
   return {
-    token: signUserToken(user),
+    token,
     isNewUser: created,
     user: toPublicUser(user, age),
   };

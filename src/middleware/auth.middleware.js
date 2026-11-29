@@ -1,6 +1,6 @@
 import { hasAnyRole } from '../constants/roles.js';
 import { ERROR_CODES, forbidden, unauthorized } from '../utils/errors.js';
-import { verifyUserToken } from '../utils/jwt.js';
+import { assertSessionActive, authenticateToken } from '../services/auth-session.service.js';
 import { findById } from '../services/user.service.js';
 
 export const requireAuth = async (req, res, next) => {
@@ -12,9 +12,11 @@ export const requireAuth = async (req, res, next) => {
       throw unauthorized(ERROR_CODES.UNAUTHORIZED, 'Bearer token required');
     }
 
-    const payload = verifyUserToken(token);
+    // Signature, expiry (admin and older tokens) and the device session: a
+    // logged-out session is refused here with 401 SESSION_REVOKED.
+    const auth = await authenticateToken(token);
     // The subject is a Mongo _id; legacy ids are never accepted here.
-    const user = await findById(payload.sub);
+    const user = await findById(auth.payload.sub);
 
     if (!user) {
       throw unauthorized(ERROR_CODES.UNAUTHORIZED, 'User no longer exists');
@@ -23,7 +25,13 @@ export const requireAuth = async (req, res, next) => {
       throw unauthorized(ERROR_CODES.UNAUTHORIZED, 'Account is not active');
     }
 
+    // One app device per account: the token's session must be the user's
+    // active one (401 SESSION_REVOKED, reason SIGNED_IN_ELSEWHERE / LOGGED_OUT).
+    assertSessionActive(user, auth);
+
     req.user = user;
+    // This request's session, for logout (only this device's).
+    req.auth = { ...auth, token };
     next();
   } catch (error) {
     next(error);

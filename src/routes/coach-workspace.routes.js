@@ -28,6 +28,7 @@ import {
 } from '../controllers/diet-plan.controller.js';
 import { getCoachClientFoodLog, getCoachClientFoodLogHistory } from '../controllers/food-log.controller.js';
 import { getCoachClientDailyUpdate, getCoachClientDailyUpdates } from '../controllers/daily-update.controller.js';
+import { getCoachClientDailyGraphStats, getCoachClientWeeklyGraphStats } from '../controllers/graph-stats.controller.js';
 import { getCoachWorkouts } from '../controllers/workout.controller.js';
 import {
   getCoachClientWorkoutPlans,
@@ -84,6 +85,9 @@ router.get('/clients/:userId/questionnaires', getClientQuestionnaires);
 router.get('/clients/:userId/body-metrics', getClientBodyMetricsForCoach);
 // View Weekly Update: one client's submitted Weekly Updates across their enrollments with this coach, paged.
 router.get('/clients/:userId/weekly-updates', getCoachClientWeeklyUpdatesAll);
+// One client's Graph Stats - the member's /users/me/graph-stats responses.
+router.get('/clients/:userId/graph-stats/daily', getCoachClientDailyGraphStats);
+router.get('/clients/:userId/graph-stats/weekly', getCoachClientWeeklyGraphStats);
 // Submit Transformation: an image + title for one of the coach's clients (raw image body, ?title=).
 router.post('/clients/:userId/transformations', rawImageBody, postCoachTransformation);
 // The submitted questionnaire of one of the coach's own enrollments.

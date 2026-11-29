@@ -32,7 +32,7 @@ committed.
 | `LOG_LEVEL` | `error`, `warn`, `info` or `debug`. |
 | `MONGODB_URI` | MongoDB Atlas connection string. |
 | `JWT_SECRET` | Signing secret for user tokens. Required. |
-| `JWT_EXPIRES_IN` | Token lifetime, e.g. `30d`. |
+| `ADMIN_JWT_EXPIRES_IN` | Admin Portal token lifetime, e.g. `30d` (falls back to `JWT_EXPIRES_IN`, then `30d`). Admin tokens only: app (OTP) tokens never expire - see [Sessions & single-device login](#sessions--single-device-login). |
 | `OTP_HASH_SECRET` | Secret used to key the OTP hash. Required. |
 | `OTP_TTL_SECONDS` | OTP lifetime. Defaults to 300 (5 minutes). |
 | `OTP_MAX_ATTEMPTS` | Wrong-code attempts before a challenge is burned. |
@@ -69,11 +69,48 @@ verified.
 | `GET` | `/health` | — | Liveness plus MongoDB connection state. |
 | `POST` | `/api/auth/request-otp` | — | Issue a 4-digit OTP for a phone number. |
 | `POST` | `/api/auth/verify-otp` | — | Verify the OTP, return a JWT and the user. |
+| `POST` | `/api/auth/logout` | Bearer | End this device's session. |
+| `POST` | `/api/auth/session` | Bearer | Swap a pre-session (30-day) token for a session token; `token` is `null` if already one. |
 | `GET` | `/api/users/me` | Bearer | Current user, with age refreshed from DOB. |
 | `PATCH` | `/api/users/me/profile` | Bearer | Onboarding: name, dateOfBirth, gender, city. |
 
 Age is always derived from `dateOfBirth` by the backend. A client-supplied
 `age` is rejected, as is a client-supplied `profileCompleted`.
+
+### Sessions & single-device login
+
+Every login opens a device session (`auth_sessions`); its id is the token's
+`sid` claim.
+
+- **App, customers (OTP):** tokens never expire. One active app device per
+  account, named by `users.activeAppSessionId`. A login on a second phone
+  replaces it, and the first phone gets `401 SESSION_REVOKED` with
+  `details.reason: "SIGNED_IN_ELSEWHERE"` on its next request.
+- **App, coaches (OTP):** tokens never expire, any number of phones at once.
+  Each login is its own session; a new login never signs another phone out,
+  and logout ends only that phone. Coaches never set or read
+  `activeAppSessionId`. "Coach" means the account's `coach` role at the time
+  of each request, so a role change applies immediately.
+- After logout a token gets `SESSION_REVOKED` with reason `LOGGED_OUT`. A
+  blocked or inactive account is refused on every device.
+- **Admin Portal (password):** any number of browsers, each token expiring
+  after `ADMIN_JWT_EXPIRES_IN`, logged out one by one. An app login does not
+  affect them.
+- `POST /api/auth/logout` ends only the calling device's session.
+  `POST /api/auth/session` exchanges a pre-session token for a non-expiring
+  session token that becomes the active app session.
+
+Deployment notes:
+
+- No migration or backfill: `activeAppSessionId` defaults to `null` and has no
+  index (it is read only from the already-loaded user).
+- Pre-session 30-day tokens: a customer's keep working until the account's
+  next OTP login or token exchange, after which all older tokens are refused
+  (even if that new session later logs out). A coach's keep working until
+  they expire or are logged out.
+- New collections: `auth_sessions` and `revoked_tokens` (hashes of logged-out
+  pre-session tokens; its TTL index is built at startup).
+- Deploy the backend before the app release that calls these endpoints.
 
 ## Tests
 

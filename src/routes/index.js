@@ -3,6 +3,7 @@ import { Router } from 'express';
 import adminRoutes from './admin.routes.js';
 import ambassadorRoutes from './ambassador.routes.js';
 import authRoutes from './auth.routes.js';
+import callRequestRoutes from './call-request.routes.js';
 import coachRoutes from './coach.routes.js';
 import coachWorkspaceRoutes from './coach-workspace.routes.js';
 import faqRoutes from './faq.routes.js';
@@ -38,6 +39,8 @@ router.use('/coach', coachWorkspaceRoutes);
 router.use('/feed', feedRoutes);
 // The signed-in user's own Brand Ambassador profile and registration.
 router.use('/ambassadors', ambassadorRoutes);
+// Callback Requests: a member asks the sales team to call about their cart.
+router.use('/call-requests', callRequestRoutes);
 // Admin Portal surface. Authentication and role checks live inside.
 router.use('/admin', adminRoutes);
 
