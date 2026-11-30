@@ -39,7 +39,7 @@ const complete = (id, body, token = adminToken) =>
 const reopen = (id, token = adminToken) => server.request('PATCH', `/api/admin/call-requests/${id}/reopen`, { token });
 
 const eligibility = (token = memberToken) => server.request('GET', '/api/call-requests/eligibility', { token });
-const PENDING_MESSAGE = 'Your callback request has been received. Our team will contact you shortly.';
+const PENDING_MESSAGE = 'Your callback request has been received. Our team will contact you in 2-3 working days.';
 
 /** Each seeded row gets its own customer unless told otherwise: one pending per customer. */
 const seedRequest = (overrides = {}) =>

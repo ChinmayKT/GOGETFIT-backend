@@ -88,9 +88,6 @@ export const weeklyUpdateMediaFolder = (clientId, reportDate, slot) => `weekly-u
  */
 export const foodLogMealImageFolder = (clientId, logDate, meal) => `food-logs/${clientId}/${logDate}/meal-${meal}`;
 
-/** A coach's transformation submissions: a folder per coach. */
-export const coachTransformationFolder = (coachId) => `coach-transformations/${coachId}`;
-
 /** A Talk's own files (the admin's thumbnail), one folder per talk and slot. */
 export const talkMediaFolder = (talkId, slot) => `talks/${talkId}/${slot}`;
 

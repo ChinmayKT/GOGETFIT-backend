@@ -25,7 +25,6 @@ import FoodLog from '../../src/models/food-log.model.js';
 import DailyUpdate from '../../src/models/daily-update.model.js';
 import GoGetFitCoins from '../../src/models/gogetfit-coins.model.js';
 import Streak from '../../src/models/streak.model.js';
-import CoachTransformation from '../../src/models/coach-transformation.model.js';
 import Post from '../../src/models/post.model.js';
 import PostLike from '../../src/models/post-like.model.js';
 import PostSave from '../../src/models/post-save.model.js';
@@ -109,7 +108,6 @@ export const clearTestDb = async () => {
     Streak.deleteMany({}),
     GoGetFitCoins.deleteMany({}),
     WeeklyUpdate.deleteMany({}),
-    CoachTransformation.deleteMany({}),
     Post.deleteMany({}),
     PostLike.deleteMany({}),
     PostSave.deleteMany({}),

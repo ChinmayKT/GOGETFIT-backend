@@ -12,7 +12,7 @@ import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js'
 
 export const DEFAULT_PAGE_SIZE = 20;
 export const MAX_PAGE_SIZE = 100;
-export const PENDING_MESSAGE = 'Your callback request has been received. Our team will contact you shortly.';
+export const PENDING_MESSAGE = 'Your callback request has been received. Our team will contact you in 2-3 working days.';
 export const ELIGIBLE_MESSAGE = 'You can request a callback.';
 const ADMIN_PENDING_MESSAGE = 'This customer already has a pending callback request.';
 

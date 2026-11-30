@@ -36,7 +36,6 @@ import {
   getCoachWorkoutPlanLibraryItem,
   postCoachClientWorkoutPlan,
 } from '../controllers/workout-plan.controller.js';
-import { postCoachTransformation } from '../controllers/coach-transformation.controller.js';
 import { requireAuth, requireRole } from '../middleware/auth.middleware.js';
 import { rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
 import { rateLimit } from '../middleware/rate-limit.middleware.js';
@@ -88,8 +87,6 @@ router.get('/clients/:userId/weekly-updates', getCoachClientWeeklyUpdatesAll);
 // One client's Graph Stats - the member's /users/me/graph-stats responses.
 router.get('/clients/:userId/graph-stats/daily', getCoachClientDailyGraphStats);
 router.get('/clients/:userId/graph-stats/weekly', getCoachClientWeeklyGraphStats);
-// Submit Transformation: an image + title for one of the coach's clients (raw image body, ?title=).
-router.post('/clients/:userId/transformations', rawImageBody, postCoachTransformation);
 // The submitted questionnaire of one of the coach's own enrollments.
 router.get('/enrollments/:enrollmentId/questionnaire', getEnrollmentQuestionnaire);
 // Start Plan: the plan begins the next day (IST); dates saved on the enrollment.
