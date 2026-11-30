@@ -2,6 +2,7 @@ import {
   getClientEnrollmentsForCoachUser,
   getClientsForCoachUser,
   getCoachDashboard,
+  getNeedsAttentionForCoachUser,
 } from '../services/coach-dashboard.service.js';
 import { ACTOR_COACH, getDietPlanCreateData } from '../services/diet-plan-create-data.service.js';
 import { startPlanForCoach, stopPlanForCoach } from '../services/plan-lifecycle.service.js';
@@ -44,6 +45,20 @@ export const getDashboard = async (req, res, next) => {
     const dashboard = await getCoachDashboard(req.user._id);
     if (!dashboard) throw notFound(ERROR_CODES.COACH_NOT_FOUND, 'You do not have a coach profile');
     res.status(200).json({ success: true, data: dashboard });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/coach/needs-attention - the signed-in coach's clients overdue on
+ * their Daily (3 days) or Weekly (14 days) Update. Coach from the token only.
+ */
+export const getNeedsAttention = async (req, res, next) => {
+  try {
+    const result = await getNeedsAttentionForCoachUser(req.user._id);
+    if (!result) throw notFound(ERROR_CODES.COACH_NOT_FOUND, 'You do not have a coach profile');
+    res.status(200).json({ success: true, data: result });
   } catch (error) {
     next(error);
   }

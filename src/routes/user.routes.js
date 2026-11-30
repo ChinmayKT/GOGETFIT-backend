@@ -9,7 +9,13 @@ import {
 import { getMyDietPlan, getMyDietPlanHistory } from '../controllers/diet-plan.controller.js';
 import { getMyWorkoutPlan, getMyWorkoutPlans } from '../controllers/workout-plan.controller.js';
 import { getMyFoodLog, getMyFoodLogHistory, putMyFoodLog, putMyFoodLogMealImage } from '../controllers/food-log.controller.js';
-import { getMyDailyUpdate, getMyDailyUpdates, getMyRewards, putMyDailyUpdate } from '../controllers/daily-update.controller.js';
+import {
+  getMyDailyUpdate,
+  getMyDailyUpdates,
+  getMyRewards,
+  getMyStreakCalendar,
+  putMyDailyUpdate,
+} from '../controllers/daily-update.controller.js';
 import { getMySavedPosts } from '../controllers/feed.controller.js';
 import { getMyDailyGraphStats, getMyWeeklyGraphStats } from '../controllers/graph-stats.controller.js';
 import { requireAuth } from '../middleware/auth.middleware.js';
@@ -36,7 +42,7 @@ import {
   postCartPurchase,
   postCartQuote,
 } from '../controllers/cart.controller.js';
-import { getMyCoach, getMyEnrollments } from '../controllers/member-enrollment.controller.js';
+import { getMyCoach, getMyEnrollments, getMyPlanStatus } from '../controllers/member-enrollment.controller.js';
 import {
   getMyQuestionnaire,
   getMyQuestionnaires,
@@ -63,6 +69,7 @@ router.get('/me/daily-updates', requireAuth, getMyDailyUpdates);
 router.get('/me/daily-updates/:date', requireAuth, getMyDailyUpdate);
 router.put('/me/daily-updates/:date', requireAuth, putMyDailyUpdate);
 router.get('/me/rewards', requireAuth, getMyRewards);
+router.get('/me/streak-calendar', requireAuth, getMyStreakCalendar);
 // Graph Stats: the member's complete Daily / Weekly history as chart points.
 router.get('/me/graph-stats/daily', requireAuth, getMyDailyGraphStats);
 router.get('/me/graph-stats/weekly', requireAuth, getMyWeeklyGraphStats);
@@ -96,6 +103,8 @@ router.get('/me/coupons', requireAuth, getMemberCoupons);
 router.get('/me/enrollments', requireAuth, getMyEnrollments);
 // The coach on the member's active enrollment, or null when there is none.
 router.get('/me/coach', requireAuth, getMyCoach);
+// The member's plan state (lifecycle + access) for the app's shared cache.
+router.get('/me/plan-status', requireAuth, getMyPlanStatus);
 
 /**
  * The onboarding questionnaire, scoped to one of the member's own enrollments.

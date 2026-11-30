@@ -1,4 +1,5 @@
 import { getMemberCoach, listMemberEnrollments } from '../services/member-enrollment.service.js';
+import { planStatusOf } from '../services/plan-lifecycle.service.js';
 
 /**
  * The member's own enrollments and coach.
@@ -38,6 +39,19 @@ export const getMyCoach = async (req, res, next) => {
       success: true,
       data: { coach: result?.coach ?? null, enrollment: result?.enrollment ?? null },
     });
+  } catch (error) {
+    next(error);
+  }
+};
+
+/**
+ * GET /api/users/me/plan-status - the member's plan state for the app's
+ * shared plan-status cache (planStatusOf). Informational: every protected
+ * endpoint still checks the plan itself.
+ */
+export const getMyPlanStatus = async (req, res, next) => {
+  try {
+    res.status(200).json({ success: true, data: { planStatus: await planStatusOf(req.user._id) } });
   } catch (error) {
     next(error);
   }

@@ -7,6 +7,7 @@ import {
   getClients,
   getDashboard,
   getEnrollmentDietPlanCreateData,
+  getNeedsAttention,
   getEnrollmentQuestionnaire,
   postStartPlan,
   postStopPlan,
@@ -60,6 +61,8 @@ const router = Router();
 router.use(requireAuth, requireRole(ROLE_COACH));
 
 router.get('/dashboard', getDashboard);
+// Needs Attention: clients overdue on their Daily / Weekly Update.
+router.get('/needs-attention', getNeedsAttention);
 
 // Feed authoring: draft -> upload each file -> publish. Limits are per account.
 const HOUR = 60 * 60 * 1000;

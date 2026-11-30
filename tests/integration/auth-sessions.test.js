@@ -152,6 +152,41 @@ test('coach: a login on phone B leaves phone A signed in', async () => {
   assert.equal(await AuthSession.countDocuments({ revokedAt: null, kind: 'app' }), 2, 'nothing marked replaced');
 });
 
+test('coach: phone B asking for a code right after phone A gets 429 OTP_RESEND_COOLDOWN (not a session error); A stays signed in, and B logs in once the minute is up', async () => {
+  // The real report: logged in on phone A, then straight away on phone B.
+  // The per-number resend cooldown answers B - the session code is never
+  // reached, and A is untouched.
+  await seedCoach();
+  const phoneA = (await login(server.request, COACH_PHONE)).token;
+  assert.equal((await coachClients(phoneA)).status, 200);
+
+  const tooSoon = await server.request('POST', '/api/auth/request-otp', { body: { phone: COACH_PHONE } });
+  assert.equal(tooSoon.status, 429);
+  assert.equal(tooSoon.body.error.code, 'OTP_RESEND_COOLDOWN');
+  assert.ok(tooSoon.body.error.details.retryAfterSeconds > 0);
+  assert.equal(await AuthSession.countDocuments({ kind: 'app' }), 1, 'no session for B yet');
+  assert.equal((await coachClients(phoneA)).status, 200);
+
+  // A wrong code on B is refused and changes nothing.
+  await skipOtpCooldown(COACH_NORMALIZED);
+  const requested = await server.request('POST', '/api/auth/request-otp', { body: { phone: COACH_PHONE } });
+  const right = requested.body.data.devOtp;
+  const wrong = right.replace(/\d$/, (d) => String((Number(d) + 1) % 10));
+  const refused = await server.request('POST', '/api/auth/verify-otp', { body: { phone: COACH_PHONE, otp: wrong } });
+  assert.equal(refused.status, 400, JSON.stringify(refused.body));
+  assert.equal(refused.body.error.code, 'OTP_INVALID');
+  assert.equal(await AuthSession.countDocuments({ kind: 'app' }), 1);
+
+  // The right code: B signs in alongside A.
+  const verified = await server.request('POST', '/api/auth/verify-otp', {
+    body: { phone: COACH_PHONE, otp: right },
+  });
+  assert.equal(verified.status, 200, JSON.stringify(verified.body));
+  const phoneB = verified.body.data.token;
+  assert.equal((await coachClients(phoneA)).status, 200);
+  assert.equal((await coachClients(phoneB)).status, 200);
+});
+
 test('coach: phones A, B and C all stay signed in; logging out B ends only B', async () => {
   await seedCoach();
   const [a, b, c] = [await coachLogin(), await coachLogin(), await coachLogin()];

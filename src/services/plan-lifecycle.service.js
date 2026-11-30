@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 
+import env from '../config/env.js';
 import DietPlan from '../models/diet-plan.model.js';
 import EnrolledClient, { currentEnrollmentOf, enrollmentLifecycle, unlocksPlan } from '../models/enrolled-client.model.js';
 import GogetfitPlan from '../models/gogetfit-plan.model.js';
@@ -57,6 +58,62 @@ export const planAccessOf = async (userId, now = new Date()) => {
       planStartDate: current ? businessDayOf(current.startDate) : null,
       planEndDate: current ? businessDayOf(current.endDate) : null,
     },
+  };
+};
+
+/**
+ * GET /users/me/plan-status - the member's whole plan state in one answer,
+ * for the app's single shared plan-status cache. Access is planAccessOf's,
+ * unchanged (planActive is THE decision); this only adds which lifecycle the
+ * member is in and when the answer can next change. Never an authorization
+ * check - every protected endpoint still decides for itself.
+ *
+ * lifecycle, the most relevant of the member's enrollments
+ * (enrollmentLifecycle):
+ *   active      - an enrollment is in its official days
+ *   scheduled   - started, first official day still ahead (planActive is
+ *                 true once the coach has pressed Start)
+ *   not_started - bought, waiting for the coach's Start (also a renewal
+ *                 bought after an earlier plan ended)
+ *   completed / stopped - the latest enrollment's end, when nothing above
+ *   none        - no enrollment at all
+ *
+ * refreshAt: the instant (ISO) the answer may change by the calendar alone -
+ * the day after the current plan's last day (end inclusive), or a scheduled
+ * plan's first day when only that unlocks it; null when no date is pending.
+ */
+export const planStatusOf = async (userId, now = new Date()) => {
+  const [{ access }, docs] = await Promise.all([
+    planAccessOf(userId, now),
+    EnrolledClient.find(
+      { userId, isDeleted: { $ne: true } },
+      { startDate: 1, endDate: 1, startedAt: 1, stoppedAt: 1, hasStarted: 1, isDeleted: 1, enrollDate: 1 },
+    )
+      .sort({ enrollDate: -1, _id: -1 })
+      .lean(),
+  ]);
+  const lifecycles = docs.map((d) => enrollmentLifecycle(d, now));
+  const awaitingStart = lifecycles.includes('not_started');
+  let lifecycle = 'none';
+  if (access.status !== 'none') lifecycle = access.status;
+  else if (awaitingStart) lifecycle = 'not_started';
+  else if (docs.length) lifecycle = lifecycles.find((l) => l === 'completed' || l === 'stopped') ?? lifecycles[0];
+
+  let refreshAt = null;
+  if (access.planEndDate && (access.planActive || access.status === 'active')) {
+    refreshAt = startOfBusinessDay(addCalendarDays(access.planEndDate, 1)).toISOString();
+  } else if (access.status === 'scheduled' && access.planStartDate) {
+    refreshAt = startOfBusinessDay(access.planStartDate).toISOString();
+  }
+
+  return {
+    ...access,
+    lifecycle,
+    hasEnrollment: docs.length > 0,
+    awaitingStart,
+    serverToday: businessDayOf(now),
+    timezone: env.businessTimezone,
+    refreshAt,
   };
 };
 

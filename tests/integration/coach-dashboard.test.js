@@ -86,7 +86,7 @@ after(async () => {
   await disconnectTestDb();
 });
 
-test('counts the signed-in coach\'s enrollments: total, active, pending; attention is 0', async () => {
+test('counts the signed-in coach\'s enrollments: total, active, pending; attention = Needs Attention size', async () => {
   await enroll(coachA, 'active');
   await enroll(coachA, 'active');
   await enroll(coachA, 'pending');
@@ -94,7 +94,9 @@ test('counts the signed-in coach\'s enrollments: total, active, pending; attenti
 
   const res = await dashboard();
   assert.equal(res.status, 200, JSON.stringify(res.body));
-  assert.deepEqual(res.body.data, { totalEnrollments: 4, activeClients: 2, pendingClients: 1, attention: 0, remainingMonthlySlots: null });
+  // Both active members started 10 days ago and never sent a Daily Update:
+  // both are in Needs Attention (tests/integration/coach-needs-attention.test.js).
+  assert.deepEqual(res.body.data, { totalEnrollments: 4, activeClients: 2, pendingClients: 1, attention: 2, remainingMonthlySlots: null });
 });
 
 test('an ended enrollment counts in the total but not as active or pending', async () => {
@@ -124,7 +126,8 @@ test('deleted enrollments are excluded from every count', async () => {
   await enroll(coachA, 'deletedPending');
   await enroll(coachA, 'active');
   const { data } = (await dashboard()).body;
-  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 1, pendingClients: 0, attention: 0, remainingMonthlySlots: null });
+  // The one live member has sent no Daily Update in 10 days; the deleted ones never count.
+  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 1, pendingClients: 0, attention: 1, remainingMonthlySlots: null });
 });
 
 test("another coach's enrollments are never included - and a coachId in the request is ignored", async () => {

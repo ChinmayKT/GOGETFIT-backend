@@ -1,7 +1,17 @@
 import mongoose from 'mongoose';
 
+import env from '../config/env.js';
 import Coach from '../models/coach.model.js';
-import EnrolledClient, { currentEnrollmentOf, enrollmentLifecycle, enrollmentStatus, notEndedCutoff } from '../models/enrolled-client.model.js';
+import DailyUpdate from '../models/daily-update.model.js';
+import EnrolledClient, {
+  currentEnrollmentOf,
+  enrollmentLifecycle,
+  enrollmentStatus,
+  notEndedCutoff,
+  unlocksPlan,
+} from '../models/enrolled-client.model.js';
+import WeeklyUpdate from '../models/weekly-update.model.js';
+import { businessDayOf } from '../utils/business-date.js';
 import { GROUP_BY_USER_STAGES, LOOKUP_STAGES, buildMatch, currentFirstStages, escapeRegex } from './enrolled-client.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import { getCoachCapacity } from './coach-capacity.service.js';
@@ -64,10 +74,158 @@ export const countCoachEnrollments = async (coachId, now = new Date()) => {
 export const getCoachDashboard = async (userId, now = new Date()) => {
   const coach = await Coach.findOne({ userId }, { _id: 1 }).lean();
   if (!coach) return null;
-  const { totalEnrollments, activeClients, pendingClients, attention } = await countCoachEnrollments(coach._id, now);
+  const [{ totalEnrollments, activeClients, pendingClients }, needsAttention] = await Promise.all([
+    countCoachEnrollments(coach._id, now),
+    needsAttentionOfCoach(coach._id, now),
+  ]);
   // The whole month's capacity left, not today's batch. Null: no monthly limit set.
   const { remainingCapacity } = await getCoachCapacity(coach._id, now);
-  return { totalEnrollments, activeClients, pendingClients, attention, remainingMonthlySlots: remainingCapacity };
+  return {
+    totalEnrollments,
+    activeClients,
+    pendingClients,
+    // How many members Needs Attention lists (needsAttentionOfCoach).
+    attention: needsAttention.length,
+    remainingMonthlySlots: remainingCapacity,
+  };
+};
+
+/**
+ * Needs Attention: the coach's clients who have stopped sending their Daily
+ * or Weekly Updates. From the submissions themselves - a DailyUpdate exists
+ * only once a day is submitted, a WeeklyUpdate counts only with status
+ * "submitted" - never logins, profile edits or app activity.
+ *
+ * Who is checked: members whose enrollment with THIS coach (the token's coach;
+ * the enrollment's own coachId) currently unlocks the plan (unlocksPlan: the
+ * coach pressed Start and the last day is not over; not stopped, not deleted).
+ * A member who has not started, has finished, was stopped or belongs to
+ * another coach is not expected to submit here, so is never listed.
+ *
+ * Calendar days in the business timezone (Asia/Kolkata), never raw hours, so
+ * midnight and UTC never shift anyone. For each update type:
+ *
+ *   reference day = the later of the last submitted day and the day the plan
+ *                   was unlocked (the coach's Start) - a member is not late
+ *                   for days before their plan began
+ *   days since    = today - reference day, never below 0 (a future-dated
+ *                   record counts as today, never as overdue)
+ *   Daily pending  when days since >= 3: nothing submitted today or on the
+ *                  two days before
+ *   Weekly pending when days since >= 14: nothing submitted today or on the
+ *                  thirteen days before
+ *
+ * So a member who never submitted is listed once their plan has been open
+ * for 3 (Daily) / 14 (Weekly) days, and a new submission clears its own type
+ * on the next read.
+ */
+export const NEEDS_ATTENTION_DAILY_DAYS = 3;
+export const NEEDS_ATTENTION_WEEKLY_DAYS = 14;
+
+const daysBetween = (fromDay, toDay) =>
+  Math.max(0, Math.round((Date.parse(`${toDay}T00:00:00Z`) - Date.parse(`${fromDay}T00:00:00Z`)) / 86_400_000));
+
+const laterDay = (a, b) => (!a ? b : !b ? a : a > b ? a : b);
+
+/**
+ * The latest submitted record per member, served from the
+ * { clientId, [status], day } indexes ($sort + $group $first) - no history is
+ * loaded into the app.
+ */
+const latestByClient = async (Model, extraMatch, dayField, userIds) => {
+  const rows = await Model.aggregate([
+    { $match: { clientId: { $in: userIds }, ...extraMatch } },
+    { $sort: { clientId: 1, ...Object.fromEntries(Object.keys(extraMatch).map((k) => [k, 1])), [dayField]: -1 } },
+    { $group: { _id: '$clientId', day: { $first: `$${dayField}` }, submittedAt: { $first: '$submittedAt' } } },
+  ]);
+  return new Map(rows.map((r) => [String(r._id), r]));
+};
+
+const updateState = (lastDay, unlockedDay, today, thresholdDays) => {
+  const overdueDays = daysBetween(laterDay(lastDay, unlockedDay), today);
+  return {
+    pending: overdueDays >= thresholdDays,
+    /** The last submitted business day (YYYY-MM-DD, IST), or null if never. */
+    lastSubmittedDate: lastDay ?? null,
+    daysSinceLastSubmission: lastDay ? daysBetween(lastDay, today) : null,
+    /** Days counted toward the threshold (from the reference day). */
+    overdueDays,
+  };
+};
+
+/**
+ * The coach's Needs Attention list: one entry per member, both-overdue first,
+ * then the longest overdue. Each entry is the member's Clients row (the shape
+ * GET /coach/clients returns, so the app opens Client Details from it) plus
+ * `daily` and `weekly`.
+ */
+export const needsAttentionOfCoach = async (coachId, now = new Date()) => {
+  const today = businessDayOf(now);
+  const docs = await EnrolledClient.aggregate([
+    {
+      $match: {
+        coachId: new mongoose.Types.ObjectId(String(coachId)),
+        isDeleted: { $ne: true },
+        hasStarted: true,
+        stoppedAt: null,
+        endDate: { $gte: notEndedCutoff(now) },
+      },
+    },
+    ...LOOKUP_STAGES,
+    SUBMITTED_QUESTIONNAIRE_LOOKUP,
+    SUBMITTED_BODY_METRICS_LOOKUP,
+  ]);
+  // One per member: the enrollment unlocking their plan now (legacy overlaps
+  // keep the one currentEnrollmentOf picks).
+  const byUser = new Map();
+  for (const doc of docs) {
+    if (!unlocksPlan(doc, now)) continue;
+    const key = String(doc.userId);
+    const other = byUser.get(key);
+    byUser.set(key, other ? currentEnrollmentOf([other, doc], now) : doc);
+  }
+  if (byUser.size === 0) return [];
+
+  const userIds = [...byUser.values()].map((d) => d.userId);
+  const [daily, weekly] = await Promise.all([
+    latestByClient(DailyUpdate, {}, 'date', userIds),
+    latestByClient(WeeklyUpdate, { status: 'submitted' }, 'reportDate', userIds),
+  ]);
+
+  const entries = [];
+  for (const [key, doc] of byUser) {
+    const unlockedDay = businessDayOf(doc.startedAt ?? doc.startDate);
+    const lastWeekly = weekly.get(key);
+    const entry = {
+      ...toWorkspaceClientRow(doc, now),
+      daily: updateState(daily.get(key)?.day, unlockedDay, today, NEEDS_ATTENTION_DAILY_DAYS),
+      weekly: {
+        ...updateState(lastWeekly?.day, unlockedDay, today, NEEDS_ATTENTION_WEEKLY_DAYS),
+        lastSubmittedAt: lastWeekly?.submittedAt ? new Date(lastWeekly.submittedAt).toISOString() : null,
+      },
+    };
+    if (entry.daily.pending || entry.weekly.pending) entries.push(entry);
+  }
+  const both = (e) => Number(e.daily.pending && e.weekly.pending);
+  const weight = (e) => (e.daily.pending ? e.daily.overdueDays : 0) + (e.weekly.pending ? e.weekly.overdueDays : 0);
+  return entries.sort((a, b) => both(b) - both(a) || weight(b) - weight(a) || a.client.userId.localeCompare(b.client.userId));
+};
+
+/**
+ * GET /api/coach/needs-attention for the signed-in coach - the coach comes
+ * from the token, never the request. Null when the user has no coach profile.
+ */
+export const getNeedsAttentionForCoachUser = async (userId, now = new Date()) => {
+  const coach = await Coach.findOne({ userId }, { _id: 1 }).lean();
+  if (!coach) return null;
+  const clients = await needsAttentionOfCoach(coach._id, now);
+  return {
+    timezone: env.businessTimezone,
+    today: businessDayOf(now),
+    thresholds: { dailyDays: NEEDS_ATTENTION_DAILY_DAYS, weeklyDays: NEEDS_ATTENTION_WEEKLY_DAYS },
+    count: clients.length,
+    clients,
+  };
 };
 
 /** One enrollment row for the admin coach details: who, which plan, when, status. */
@@ -342,4 +500,5 @@ export default {
   getCoachClients,
   getClientsForCoachUser,
   getClientEnrollmentsForCoachUser,
+  getNeedsAttentionForCoachUser,
 };
