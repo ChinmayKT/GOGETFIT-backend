@@ -42,6 +42,7 @@ import {
 } from '../controllers/gogetfit-plan.controller.js';
 import { getCoupon, getCoupons, patchCoupon, postCoupon } from '../controllers/coupon.controller.js';
 import { getAdminFaq, getAdminFaqs, patchFaq, postFaq } from '../controllers/faq.controller.js';
+import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
 import {
   deleteIntroVideo,
   deleteIntroVideoMedia,
@@ -249,6 +250,12 @@ router.get('/faqs', getAdminFaqs);
 router.post('/faqs', postFaq);
 router.get('/faqs/:id', getAdminFaq);
 router.patch('/faqs/:id', patchFaq);
+router.get('/quotes', getAdminQuotes);
+router.post('/quotes', postQuote);
+router.get('/quotes/:id', getAdminQuote);
+router.patch('/quotes/:id', patchQuote);
+router.put('/quotes/:id', patchQuote);
+router.delete('/quotes/:id', removeQuote);
 
 // Brand Ambassadors: profiles, full referral transactions, commission ledger,
 // audit trail. Admin-only like everything here; ambassadors see aggregates only.

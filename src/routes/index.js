@@ -7,6 +7,7 @@ import callRequestRoutes from './call-request.routes.js';
 import coachRoutes from './coach.routes.js';
 import coachWorkspaceRoutes from './coach-workspace.routes.js';
 import faqRoutes from './faq.routes.js';
+import quoteRoutes from './quote.routes.js';
 import introVideoRoutes from './intro-video.routes.js';
 import talksRoutes from './talks.routes.js';
 import feedRoutes from './feed.routes.js';
@@ -27,6 +28,7 @@ router.use('/foods', foodRoutes);
 router.use('/plans', planRoutes);
 // The FAQs, public and read-only. Creating and editing stay under /admin.
 router.use('/faqs', faqRoutes);
+router.use('/quotes', quoteRoutes);
 // Introductory Videos (Journey Module 3), read-only. Managing them stays under /admin.
 router.use('/intro-videos', introVideoRoutes);
 

@@ -36,6 +36,7 @@ export const migrationEnv = {
   couponTable: process.env.MIGRATION_COUPON_TABLE || 'm_coupon',
   // Admin-managed FAQs (question + answer).
   faqTable: process.env.MIGRATION_FAQ_TABLE || 'm_faq',
+  quoteTable: process.env.MIGRATION_QUOTE_TABLE || 'm_quote',
   // The food master and its nutrition table, joined exactly as the legacy
   // admin's food list joined them.
   foodTable: process.env.MIGRATION_FOOD_TABLE || 'm_food',

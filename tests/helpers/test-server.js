@@ -13,6 +13,7 @@ import CoachMonthlyCapacity from '../../src/models/coach-monthly-capacity.model.
 import GogetfitPlan from '../../src/models/gogetfit-plan.model.js';
 import Coupon from '../../src/models/coupon.model.js';
 import Faq from '../../src/models/faq.model.js';
+import Quote from '../../src/models/quote.model.js';
 import IntroVideo from '../../src/models/intro-video.model.js';
 import EnrolledClient from '../../src/models/enrolled-client.model.js';
 import Food from '../../src/models/food.model.js';
@@ -96,6 +97,7 @@ export const clearTestDb = async () => {
     GogetfitPlan.deleteMany({}),
     Coupon.deleteMany({}),
     Faq.deleteMany({}),
+    Quote.deleteMany({}),
     IntroVideo.deleteMany({}),
     EnrolledClient.deleteMany({}),
     Food.deleteMany({}),
