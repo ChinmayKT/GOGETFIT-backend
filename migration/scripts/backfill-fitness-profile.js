@@ -107,7 +107,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => User.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? User.createIndexes() : null))
     .then(() => runFitnessBackfill({ apply }))
     .catch((error) => {
       logger.error(`Fitness backfill failed: ${error.message}`);

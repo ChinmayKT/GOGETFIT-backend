@@ -150,7 +150,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Workout.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? Workout.createIndexes() : null))
     .then(() => runWorkoutMigration({ apply }))
     .catch((error) => {
       logger.error(`Workout migration failed: ${error.message}`);

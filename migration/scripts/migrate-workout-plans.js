@@ -27,7 +27,8 @@ import mongoose from 'mongoose';
 
 import logger from '../../src/config/logger.js';
 import { closePool } from '../config/mariadb.js';
-import { assertDevelopmentConnection, assertDevelopmentTarget } from '../config/dev-target.js';
+import { assertMigrationConnection, assertMigrationTarget } from '../config/target.js';
+import { isProductionMode } from '../config/production-target.js';
 import { assertMigrationEnv, migrationEnv } from '../config/migration.env.js';
 import { extractLegacyCoaches, extractLegacyUsers, legacyAppDate } from '../extractors/diet-plan.extractor.js';
 import {
@@ -55,8 +56,12 @@ import {
 } from '../loaders/workout-plan.loader.js';
 
 const LABEL = 'dry-run workout plans';
-/** The only legacy source this migration may read (user decision, 2026-10-20). */
-export const SOURCES = Object.freeze({ staging: 'staging-ggf' });
+/**
+ * The legacy sources this migration may read: staging (user decision,
+ * 2026-10-20) and, only in explicit production mode (MIGRATION_TARGET=
+ * production, owner decision 2026-12-02), the production legacy database.
+ */
+export const SOURCES = Object.freeze({ staging: 'staging-ggf', production: 'gogetfit' });
 
 export const parseArgs = (argv) => {
   const value = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
@@ -71,7 +76,13 @@ export const parseArgs = (argv) => {
 };
 
 /** The configured legacy database must be the one --source names; otherwise nothing is read. */
-export const assertSource = (source, database = migrationEnv.mysql.database) => {
+export const assertSource = (source, database = migrationEnv.mysql.database, env = process.env) => {
+  if (source === 'production' && !isProductionMode(env)) {
+    throw new Error(`Refusing to ${LABEL}: --source=production requires MIGRATION_TARGET=production`);
+  }
+  if (source === 'staging' && isProductionMode(env)) {
+    throw new Error(`Refusing to ${LABEL}: production mode must read --source=production, not staging`);
+  }
   if (database !== SOURCES[source]) {
     throw new Error(`Refusing to ${LABEL}: --source=${source} expects legacy database "${SOURCES[source]}", configured is "${database}"`);
   }
@@ -115,7 +126,7 @@ const redactMismatch = (m) => (m.field === 'name' || m.field === 'workout_plan_n
  * validate, check fields, replay, compare with the target. Shared by the dry
  * run and the apply, so the apply re-proves what it writes.
  */
-export const prepareWorkoutPlanRun = async ({ source, accepted = new Set(), runId, targetDatabase, extract = extractAll, runtime = legacyRuntime }) => {
+export const prepareWorkoutPlanRun = async ({ source, accepted = new Set(), runId, targetDatabase, extract = extractAll, runtime = legacyRuntime, reuseReplayFrom = null }) => {
   const rows = await extract();
   const { plans, categories, dangling, exercises, dateRows, legacyUsers, legacyCoaches } = rows;
   const nonMidnight = dateRows.filter((r) => r.time != null && r.time !== '00:00:00');
@@ -140,12 +151,19 @@ export const prepareWorkoutPlanRun = async ({ source, accepted = new Set(), runI
     daysByUser.get(userId).add(r.day);
   }
   const shownInLegacy = new Set(exercises.filter((e) => Number(e.workout_exists) === 1).map((e) => Number(e.workout_id)));
-  const replay = await replayWorkoutPlans({
-    documents,
-    clients: [...daysByUser].map(([legacyUserId, days]) => ({ legacyUserId, clientId: clientOfLegacyUser.get(legacyUserId), days: [...days] })),
-    ...runtime,
-    shownInLegacy,
-  });
+  // Opt-in (apply only): reuse a passing dry run's replay. The caller must
+  // still prove, with staleReportReasons, that the source rows, the planned
+  // documents and the target are unchanged since that report.
+  const reused = reuseReplayFrom?.replay;
+  const replay = reused
+    ? { ...reused, mismatches: reused.mismatches ?? [], nameDiffs: Array(Number(reused.nameDiffs ?? 0)).fill(null), reusedFrom: reuseReplayFrom.runId }
+    : await replayWorkoutPlans({
+      documents,
+      clients: [...daysByUser].map(([legacyUserId, days]) => ({ legacyUserId, clientId: clientOfLegacyUser.get(legacyUserId), days: [...days] })),
+      ...runtime,
+      shownInLegacy,
+      ...(process.env.MIGRATION_REPLAY_CONCURRENCY ? { concurrency: Number(process.env.MIGRATION_REPLAY_CONCURRENCY) } : {}),
+    });
 
   const existing = await existingMigratedPlans(migrationEnv.source);
   const againstTarget = classifyAgainstExisting(documents, existing);
@@ -230,7 +248,7 @@ export const writeDryRunReport = async (report, reportDir = null) => {
 
 export const runWorkoutPlanDryRun = async ({
   source, reportDir = null, accepted = new Set(), runId = null,
-  extract, runtime, assertTarget = (l) => assertDevelopmentConnection(undefined, l),
+  extract, runtime, assertTarget = (l) => assertMigrationConnection(undefined, l),
 } = {}) => {
   const target = assertTarget(LABEL);
   const id = runId ?? `workout-plans-dry-run-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
@@ -312,7 +330,7 @@ if (isEntryPoint) {
     .then(() => { options = parseArgs(process.argv.slice(2)); })
     .then(() => assertMigrationEnv())
     .then(() => assertSource(options.source))
-    .then(() => assertDevelopmentTarget(process.env, LABEL))
+    .then(() => assertMigrationTarget(process.env, LABEL))
     // No implicit collection or index creation: a dry run must leave MongoDB exactly as it was.
     .then(() => mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false }))
     .then(() => runWorkoutPlanDryRun(options))

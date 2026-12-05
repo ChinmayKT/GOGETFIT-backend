@@ -28,6 +28,7 @@ import logger from '../../src/config/logger.js';
 import Food from '../../src/models/food.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { assertProductionMediaStorage } from '../config/production-target.js';
 import { countFoodsWithoutImageName, extractFoodImageNames } from '../extractors/food-image.extractor.js';
 import { loadFoodImages, verifyFoodImages } from '../loaders/food-image.loader.js';
 import { writeReport } from '../reports/migration-report.js';
@@ -148,7 +149,7 @@ if (isEntryPoint) {
   }
 
   Promise.resolve()
-    .then(() => assertMigrationEnv())
+    .then(() => (assertMigrationEnv(), assertProductionMediaStorage()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
     .then(() => runFoodImageMigration({ apply, replace, ...(maxBytes ? { maxBytes } : {}) }))
     .catch((error) => {

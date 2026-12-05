@@ -147,6 +147,7 @@ export const loadEnrolledClients = async (
     version = migrationEnv.version,
     mappings,
     updateRoles = true,
+    now = new Date(),
   } = {},
 ) => {
   const summary = {
@@ -168,6 +169,10 @@ export const loadEnrolledClients = async (
       malformedDate: [],
       duplicateLegacyId: [],
       unknownPaymentStatus: [],
+      // Re-run protection: an existing enrollment the app has changed since it
+      // was migrated (coach Start/Stop, admin edit) or whose legacy row would
+      // regress it (un-start, clear dates) is reported here, never written.
+      changedSinceMigration: [],
     },
     errors: [],
   };
@@ -288,6 +293,11 @@ export const loadEnrolledClients = async (
           endDate: 1,
           hasStarted: 1,
           isDeleted: 1,
+          startedAt: 1,
+          stoppedAt: 1,
+          updatedBy: 1,
+          updatedAt: 1,
+          'migration.migratedAt': 1,
         },
       },
     )
@@ -317,7 +327,18 @@ export const loadEnrolledClients = async (
       summary.unchanged += 1;
       if (!entry.roles.includes('client')) usersNeedingRole.add(String(userId));
       continue;
-    } else summary.toUpdate += 1;
+    } else {
+      const protectedReason = rerunProtection(current, doc);
+      if (protectedReason) {
+        summary.conflicts.changedSinceMigration.push({
+          enrollmentId: doc.legacy.enrollmentId,
+          reason: protectedReason,
+        });
+        if (!entry.roles.includes('client')) usersNeedingRole.add(String(userId));
+        continue;
+      }
+      summary.toUpdate += 1;
+    }
 
     if (!entry.roles.includes('client')) usersNeedingRole.add(String(userId));
 
@@ -340,9 +361,12 @@ export const loadEnrolledClients = async (
             isDeleted: doc.isDeleted,
             payment: doc.payment,
             legacy: doc.legacy,
-            migration: { runId, migratedAt: new Date(), version },
+            // updatedAt moves with migratedAt, so a later app edit (which
+            // bumps updatedAt alone) is what rerunProtection detects.
+            updatedAt: now,
+            migration: { runId, migratedAt: now, version },
           },
-          $setOnInsert: { createdBy: null, updatedBy: null },
+          $setOnInsert: { createdBy: null, updatedBy: null, createdAt: now },
         },
         upsert: true,
       },
@@ -378,6 +402,33 @@ export const loadEnrolledClients = async (
   }
 
   return summary;
+};
+
+/** More than this between migratedAt and updatedAt means the app wrote after the migration. */
+const EDIT_TOLERANCE_MS = 1000;
+
+/**
+ * Why an existing migrated enrollment must not be overwritten by this run, or
+ * null when the legacy values may be applied. Protects what members, coaches
+ * and admins did after the migration:
+ *   - the app changed it (coach Start/Stop leave startedAt/stoppedAt, admin
+ *     edits leave updatedBy; any app save moves updatedAt past migratedAt);
+ *   - the legacy row would regress it: un-start a started plan or clear dates.
+ */
+export const rerunProtection = (current, next) => {
+  if (current.startedAt) return 'started in the app (startedAt set)';
+  if (current.stoppedAt) return 'stopped in the app (stoppedAt set)';
+  if (current.updatedBy) return 'edited in the app (updatedBy set)';
+  const migratedAt = current.migration?.migratedAt ? new Date(current.migration.migratedAt).getTime() : null;
+  const updatedAt = current.updatedAt ? new Date(current.updatedAt).getTime() : null;
+  if (migratedAt !== null && updatedAt !== null && updatedAt - migratedAt > EDIT_TOLERANCE_MS) {
+    return 'changed in the app after migration (updatedAt after migratedAt)';
+  }
+  if (current.hasStarted && !next.hasStarted) return 'legacy row would un-start a started plan';
+  if ((current.startDate && !next.startDate) || (current.endDate && !next.endDate)) {
+    return 'legacy row would clear plan dates';
+  }
+  return null;
 };
 
 /** Whether the stored document already matches the source, field by field. */

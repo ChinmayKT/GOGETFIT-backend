@@ -28,6 +28,7 @@ import logger from '../../src/config/logger.js';
 import User from '../../src/models/user.model.js';
 import { closePool, query } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { isProductionMode } from '../config/production-target.js';
 import { resolveSelectableColumns, resolveFitnessColumns } from '../extractors/user.extractor.js';
 import { transformLegacyUser } from '../transformers/user.transformer.js';
 import { transformLegacyPhone } from '../transformers/phone.transformer.js';
@@ -250,6 +251,12 @@ const run = async () => {
 
   // The production rail applies here exactly as it does to the full run.
   assertMigrationEnv();
+  // It skips the whole-table duplicate-phone check, recorded resolutions,
+  // the phone-collision partition and the report (audit 2026-12-02), so it is
+  // never a production path.
+  if (isProductionMode()) {
+    throw new Error('Refusing: migrate-single-user is not a production migration path; use migrate-users.js --eligible');
+  }
   await mongoose.connect(process.env.MONGODB_URI);
 
   try {

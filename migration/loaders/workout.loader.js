@@ -33,7 +33,8 @@ export class WorkoutOwnerError extends Error {
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** The admin every migrated legacy workout is attributed to - the same one the coupons use. */
-export const LEGACY_WORKOUT_OWNER_EMAIL = 'prajwal@gogetfitonline.com';
+/** Owner admin of migrated workouts; MIGRATION_OWNER_ADMIN_EMAIL overrides for a target whose admin differs. */
+export const LEGACY_WORKOUT_OWNER_EMAIL = process.env.MIGRATION_OWNER_ADMIN_EMAIL || 'prajwal@gogetfitonline.com';
 
 /**
  * Looks up the admin who will own the migrated workouts. Never creates one and

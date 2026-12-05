@@ -77,26 +77,26 @@ test('later rules only break the ties of earlier ones (examples A-D)', async () 
   await seed('U', { calories: 100, protein: 99, fat: 99, carbs: 99 });
 
   // A: calories desc, protein desc - T first on calories alone, never on protein.
-  assert.deepEqual(names(await list('?sort=calories:desc,protein:desc')), ['T', 'Q', 'R', 'S', 'P', 'U']);
+  assert.deepEqual(names(await list('?sortKey=name&sort=calories:desc,protein:desc')), ['T', 'Q', 'R', 'S', 'P', 'U']);
   // B: + fat asc orders Q/R/S, which tie on calories and protein.
-  assert.deepEqual(names(await list('?sort=calories:desc,protein:desc,fat:asc')), ['T', 'R', 'S', 'Q', 'P', 'U']);
+  assert.deepEqual(names(await list('?sortKey=name&sort=calories:desc,protein:desc,fat:asc')), ['T', 'R', 'S', 'Q', 'P', 'U']);
   // C: + carbs desc orders R/S, which tie on all three.
   assert.deepEqual(
-    names(await list('?sort=calories:desc,protein:desc,fat:asc,carbs:desc')),
+    names(await list('?sortKey=name&sort=calories:desc,protein:desc,fat:asc,carbs:desc')),
     ['T', 'S', 'R', 'Q', 'P', 'U'],
   );
   // D: calories asc, fat desc.
-  assert.deepEqual(names(await list('?sort=calories:asc,fat:desc')), ['U', 'Q', 'P', 'R', 'S', 'T']);
+  assert.deepEqual(names(await list('?sortKey=name&sort=calories:asc,fat:desc')), ['U', 'Q', 'P', 'R', 'S', 'T']);
   // Priority is the order given, not a fixed metric order.
-  assert.deepEqual(names(await list('?sort=protein:desc,calories:desc')), ['U', 'Q', 'R', 'S', 'P', 'T']);
+  assert.deepEqual(names(await list('?sortKey=name&sort=protein:desc,calories:desc')), ['U', 'Q', 'R', 'S', 'P', 'T']);
 });
 
 test('E: all rule values equal - the list sort, then _id, decide, and pages never repeat', async () => {
   const same = { calories: 50, protein: 5, fat: 5, carbs: 5 };
   for (const name of ['Delta', 'Alpha', 'Charlie', 'Bravo']) await seed(name, same);
 
-  // Default list sort (name A-Z) breaks the tie.
-  assert.deepEqual(names(await list('?sort=calories:desc,protein:desc')), ['Alpha', 'Bravo', 'Charlie', 'Delta']);
+  // Default list sort (newest first) breaks the tie.
+  assert.deepEqual(names(await list('?sort=calories:desc,protein:desc')), ['Bravo', 'Charlie', 'Alpha', 'Delta']);
   // The Name control still applies within ties.
   assert.deepEqual(names(await list('?sort=calories:desc&sortKey=name&sortDir=desc')), ['Delta', 'Charlie', 'Bravo', 'Alpha']);
 
@@ -106,7 +106,7 @@ test('E: all rule values equal - the list sort, then _id, decide, and pages neve
   for (let i = 0; i < 6; i += 1) ids.push(String((await seed('Twin', same))._id));
   const seen = [];
   for (const page of [1, 2, 3]) {
-    const res = await list(`?sort=fat:asc&pageSize=2&page=${page}`);
+    const res = await list(`?sortKey=name&sort=fat:asc&pageSize=2&page=${page}`);
     seen.push(...res.body.data.foods.map((f) => f.id));
   }
   assert.deepEqual(seen, [...ids].sort());

@@ -19,6 +19,7 @@ import logger from '../../src/config/logger.js';
 import Quote from '../../src/models/quote.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { isProductionMode } from '../config/production-target.js';
 import { countQuotes, extractQuotes } from '../extractors/quote.extractor.js';
 import { loadQuotes } from '../loaders/quote.loader.js';
 
@@ -68,9 +69,14 @@ if (isEntryPoint) {
   const apply = process.argv.includes('--apply');
   const fromApi = process.argv.includes('--from-api');
   Promise.resolve()
-    .then(() => (fromApi ? null : assertMigrationEnv()))
+    .then(() => {
+      if (fromApi && isProductionMode()) {
+        throw new Error('Refusing: production quotes are migrated from m_quote, not the legacy API');
+      }
+      assertMigrationEnv({ requireMysql: !fromApi });
+    })
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Quote.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? Quote.createIndexes() : null))
     .then(() => runQuoteMigration({ apply, fromApi }))
     .catch((error) => {
       logger.error(`Quote migration failed: ${error.message}`);

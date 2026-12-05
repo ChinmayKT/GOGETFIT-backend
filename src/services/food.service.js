@@ -123,7 +123,7 @@ export const foodSearchWords = (search) =>
  * foods every earlier rule left tied. Values are compared as stored (one
  * serving, never rescaled). A food missing a value sorts after every food
  * that has one, in either direction - each metric is preceded by a 0/1
- * "missing" key. After the rules: the list's own sort (name A-Z by default),
+ * "missing" key. After the rules: the list's own sort (newest first by default),
  * unless it is one of the rule metrics, then _id, so equal foods keep one
  * fixed order across pages.
  */
@@ -142,14 +142,15 @@ const nutritionSortPipeline = (filter, rules, { sortField, sortDir, skip, limit 
   return [{ $match: filter }, { $addFields: missing }, { $sort: sort }, { $skip: skip }, { $limit: limit }];
 };
 
-/** One page of foods. Always paginated and capped. Default order is name A-Z. */
+/** One page of foods. Always paginated and capped. Default order is newest first. */
 export const listFoods = async (params = {}) => {
   const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
   const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
   const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
 
-  const sortField = SORTABLE[params.sortKey] ?? SORTABLE.name;
-  const sortDir = params.sortDir === 'desc' ? -1 : 1;
+  // No sort asked: newest first, so a food just added is at the top.
+  const sortField = SORTABLE[params.sortKey] ?? SORTABLE.createdAt;
+  const sortDir = params.sortDir ? (params.sortDir === 'desc' ? -1 : 1) : params.sortKey ? 1 : -1;
 
   const filter = buildFoodFilter(params);
   const skip = (page - 1) * pageSize;

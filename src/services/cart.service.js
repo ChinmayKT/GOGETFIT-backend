@@ -5,6 +5,7 @@ import Coach from '../models/coach.model.js';
 import Coupon from '../models/coupon.model.js';
 import EnrolledClient from '../models/enrolled-client.model.js';
 import GogetfitPlan, { PLAN_CURRENCY } from '../models/gogetfit-plan.model.js';
+import GoGetFitCoins from '../models/gogetfit-coins.model.js';
 import { ROLE_CLIENT, mergeRoles } from '../constants/roles.js';
 import User from '../models/user.model.js';
 import { getCouponStatus } from '../utils/coupon-status.js';
@@ -96,9 +97,9 @@ export const assertPurchasable = async ({ coachId, planId }, session = null) => 
 };
 
 /**
- * A coupon the member may actually use: public, not deleted, and active by
- * today's calendar date. A private coupon is never offered to a member - it is
- * the admin's to apply.
+ * A coupon the member may actually use: not deleted and active by today's
+ * calendar date. A private ("Visible to All: No") coupon is never listed, but
+ * works when its exact code is typed; picked by id, only a public one does.
  */
 export const resolveMemberCoupon = async (couponId, { code = null, session = null, at = new Date(), userId = null } = {}) => {
   if (!couponId && !code) return null;
@@ -116,14 +117,33 @@ export const resolveMemberCoupon = async (couponId, { code = null, session = nul
     if (ambassador) return ambassador;
   }
   if (!coupon) throw notFound(ERROR_CODES.COUPON_NOT_FOUND, 'Coupon not found');
-  if (coupon.visibility !== 'public') {
-    // Not "forbidden": a member must not learn that a private code exists.
+  if (couponId && coupon.visibility !== 'public') {
+    // Not "forbidden": a member must not learn that a private coupon exists.
     throw notFound(ERROR_CODES.COUPON_NOT_FOUND, 'Coupon not found');
   }
   if (getCouponStatus(coupon.validFrom, coupon.validTo, at) !== 'active') {
     throw badRequest(ERROR_CODES.COUPON_INACTIVE, `Coupon ${coupon.code} is not valid today`);
   }
   return coupon;
+};
+
+/**
+ * The price with the member's GoGetFit Coins spent on it: 1 coin = ₹1, never
+ * more than the balance or the price. The same shape as `priceAfterCoupon`,
+ * so everything downstream reads one pricing object. Nothing is deducted here.
+ */
+const priceWithCoins = async (basePrice, userId, session = null) => {
+  const query = GoGetFitCoins.findOne({ clientId: userId }, { balance: 1 });
+  const balance = Math.trunc((await (session ? query.session(session) : query).lean())?.balance ?? 0);
+  if (balance <= 0) throw badRequest(ERROR_CODES.NO_COINS, "You don't have any GoGetFit Coins to use yet");
+  const redeemed = Math.min(balance, basePrice);
+  return {
+    originalAmount: basePrice,
+    discountPercent: 0,
+    discountAmount: redeemed,
+    finalAmount: basePrice - redeemed,
+    coins: { redeemed, balance },
+  };
 };
 
 /** The member's cart: active items only, newest first. */
@@ -198,13 +218,17 @@ export const listMemberCoupons = async (at = new Date()) => {
  * The authoritative total for one cart item, with an optional coupon. The app
  * displays what this returns and never computes a discount of its own.
  */
-export const quoteCartItem = async (userId, cartItemId, { couponId = null, couponCode = null, at = new Date() } = {}) => {
+export const quoteCartItem = async (userId, cartItemId, { couponId = null, couponCode = null, useCoins = false, at = new Date() } = {}) => {
   if (!mongoose.isValidObjectId(cartItemId)) return null;
 
   const item = await CartItem.findOne({ _id: cartItemId, userId, status: 'active' }).lean();
   if (!item) return null;
 
   const { plan } = await assertPurchasable({ coachId: item.coachId, planId: item.planId });
+  if (useCoins) {
+    const doc = await CartItem.findById(item._id).populate(POPULATE).lean();
+    return toCartItem(doc, { ...(await priceWithCoins(plan.pricing.basePrice, userId)), currency: PLAN_CURRENCY, coupon: null });
+  }
   const coupon = await resolveMemberCoupon(couponId, { code: couponCode, at, userId });
   const pricing = priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
 
@@ -214,8 +238,9 @@ export const quoteCartItem = async (userId, cartItemId, { couponId = null, coupo
     currency: PLAN_CURRENCY,
     coupon: coupon
       ? {
-          // An ambassador code has no admin-coupon id; the app sends it back by code.
-          id: coupon._id ? String(coupon._id) : null,
+          // An ambassador code has no admin-coupon id, and a hidden coupon's id is
+          // not given out: the app sends either back by code.
+          id: coupon._id && coupon.visibility === 'public' ? String(coupon._id) : null,
           code: coupon.code,
           discountPercent: coupon.discount?.value ?? 0,
           kind: coupon.ambassador ? 'ambassador' : 'coupon',
@@ -243,7 +268,7 @@ export const quoteCartItem = async (userId, cartItemId, { couponId = null, coupo
 export const purchaseCartItem = async (
   userId,
   cartItemId,
-  { couponId = null, couponCode = null, paymentReference, paymentMethod = null, at = new Date() },
+  { couponId = null, couponCode = null, useCoins = false, paymentReference, paymentMethod = null, at = new Date() },
 ) => {
   if (!mongoose.isValidObjectId(cartItemId)) return null;
   if (!paymentReference) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'paymentReference is required');
@@ -279,9 +304,23 @@ export const purchaseCartItem = async (
 
       // Re-validated now, not when the item went into the cart.
       const { plan, coach } = await assertPurchasable({ coachId: item.coachId, planId: item.planId }, session);
-      const coupon = await resolveMemberCoupon(couponId, { code: couponCode, session, at, userId: user._id });
+      const coupon = useCoins ? null : await resolveMemberCoupon(couponId, { code: couponCode, session, at, userId: user._id });
 
-      pricing = priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
+      pricing = useCoins
+        ? await priceWithCoins(plan.pricing.basePrice, user._id, session)
+        : priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
+
+      // Coins are spent here and only here, in the purchase's transaction: the
+      // guard on the balance makes a concurrent spend fail instead of going
+      // below zero, and an abort anywhere below gives them back.
+      if (pricing.coins) {
+        const spent = await GoGetFitCoins.updateOne(
+          { clientId: user._id, balance: { $gte: pricing.coins.redeemed } },
+          { $inc: { balance: -pricing.coins.redeemed } },
+          { session },
+        );
+        if (spent.modifiedCount !== 1) throw badRequest(ERROR_CODES.NO_COINS, 'Your coin balance changed. Please apply your coins again.');
+      }
 
       const capacityAccountingMonth = await consumeSlot(coach._id, at, session);
 
@@ -306,6 +345,7 @@ export const purchaseCartItem = async (
               currency: PLAN_CURRENCY,
               originalAmount: pricing.originalAmount,
               discountPercent: pricing.discountPercent,
+              coinsRedeemed: pricing.coins?.redeemed,
               status: 'Success',
               paidAt: at,
               description: 'Member purchase from the app',

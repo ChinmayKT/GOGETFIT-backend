@@ -152,7 +152,10 @@ test('replay catches a wrong winner and changed content', async () => {
 
 test('the command: staging only, no apply, configured database must match', () => {
   assert.throws(() => parseArgs([]), /--source/);
-  assert.throws(() => parseArgs(['--source=production']), /--source/);
+  assert.throws(() => parseArgs(['--source=nowhere']), /--source/);
+  // production is a known source since 2026-12-02, but only in explicit
+  // production mode (MIGRATION_TARGET=production); assertSource enforces it.
+  assert.throws(() => assertSource('production', 'gogetfit', {}), /requires MIGRATION_TARGET=production/);
   assert.throws(() => parseArgs(['--source=staging', '--apply']), /dry-run only/);
   const o = parseArgs(['--source=staging', '--report=/tmp/x', '--accept=exercise_missing, no_exercises']);
   assert.deepEqual([o.source, o.reportDir, [...o.accepted]], ['staging', '/tmp/x', ['exercise_missing', 'no_exercises']]);
@@ -183,7 +186,7 @@ test('apply and rollback refuse production and anything but the dev target', asy
   assert.deepEqual(assertApplyTarget({ NODE_ENV: 'development' }, dev), { host: 'gogetfit-dev.abc.mongodb.net', database: 'gogetfit' });
 
   assert.throws(() => parseApplyArgs(['--from-report=x.json']), /--source/);
-  assert.throws(() => parseApplyArgs(['--source=production', '--from-report=x.json']), /--source/);
+  assert.throws(() => parseApplyArgs(['--source=nowhere', '--from-report=x.json']), /--source/);
   assert.throws(() => parseApplyArgs(['--source=staging']), /--from-report/);
   assert.equal(parseApplyArgs(['--source=staging', '--from-report=x.json']).maxAgeHours, 24);
 

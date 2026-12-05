@@ -17,6 +17,7 @@ import mongoose from 'mongoose';
 
 import logger from '../../src/config/logger.js';
 import { assertMigrationEnv } from '../config/migration.env.js';
+import { assertProductionWriteConfirmed } from '../config/production-target.js';
 import { rollbackWorkoutPlanRun } from '../loaders/workout-plan.loader.js';
 import { assertApplyTarget } from './apply-workout-plans.js';
 
@@ -53,6 +54,7 @@ if (isEntryPoint) {
     .then(() => parseRollbackArgs(process.argv.slice(2)))
     .then(async (options) => {
       assertMigrationEnv({ requireMysql: false });
+      assertProductionWriteConfirmed();
       await mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false });
       return runWorkoutPlanRollback(options);
     })

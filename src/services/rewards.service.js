@@ -72,18 +72,29 @@ const currentPlanDays = async (userId, now) => {
   return Number.isFinite(weeks) && weeks > 0 ? weeks * 7 : null;
 };
 
+/** A streak's plan is over: it expired, or was stopped or deleted. */
+const ENDED = new Set(['completed', 'stopped', 'deleted']);
+
 /**
  * The member's Streak and Coins as stored (zeros with none yet). Before
  * their first counted day, planDays is their current plan's length - so a
  * bought plan reads "0 / 84" - or null with no plan.
+ *
+ * Once the plan the streak was counted on has ended, the streak reads 0 (and
+ * planDays the plan held now) - the next plan's first day starts a new count.
+ * The Coins are never touched by that: earned and unspent, they stay. A plan
+ * bought during the running one changes nothing - the streak follows the
+ * plan it was counted on.
  */
 export const getRewards = async (userId, now = new Date()) => {
   const [streak, coins] = await Promise.all([
     Streak.findOne({ clientId: userId }).lean(),
     GoGetFitCoins.findOne({ clientId: userId }).lean(),
   ]);
-  const summary = summaryOf(streak, coins, false);
-  if (!streak) summary.planDays = await currentPlanDays(userId, now);
+  const plan = streak?.enrollmentId ? await EnrolledClient.findById(streak.enrollmentId).lean() : null;
+  const ended = Boolean(streak) && (!plan || ENDED.has(enrollmentLifecycle(plan, now)));
+  const summary = summaryOf(ended ? null : streak, coins, false);
+  if (!streak || ended) summary.planDays = await currentPlanDays(userId, now);
   return summary;
 };
 

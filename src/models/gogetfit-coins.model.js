@@ -4,7 +4,7 @@ import mongoose from 'mongoose';
  * A member's GoGetFit Coins - ONE document per member (unique clientId),
  * updated in place and kept across plans: coins once earned are never taken
  * away by a missed day or a plan ending. `totalEarned` only ever grows;
- * `balance` would fall only by spending (not part of the app yet).
+ * `balance` falls only by spending them at cart checkout (1 coin = ₹1).
  */
 const coinsSchema = new mongoose.Schema(
   {

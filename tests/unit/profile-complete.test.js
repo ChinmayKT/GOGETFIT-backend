@@ -37,10 +37,9 @@ test('complete profile -> true', () => {
   assert.equal(isProfileComplete(complete()), true);
 });
 
-test('email unverified -> false', () => {
-  assert.equal(isProfileComplete(without('isEmailVerified', false)), false);
-  assert.equal(isProfileComplete(without('isEmailVerified', undefined)), false);
-  assert.equal(isProfileComplete(without('isEmailVerified', 'true')), false); // strictly true
+test('email verification is not required -> true', () => {
+  assert.equal(isProfileComplete(without('isEmailVerified', false)), true);
+  assert.equal(isProfileComplete(without('isEmailVerified', undefined)), true);
 });
 
 test('missing basic field -> false', () => {

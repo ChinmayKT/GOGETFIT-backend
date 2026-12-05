@@ -57,7 +57,7 @@ if (isEntryPoint) {
     // production-database guard still runs.
     .then(() => assertMigrationEnv({ requireMysql: false }))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => User.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? User.createIndexes() : null))
     .then(() => runEmailVerifiedBackfill({ apply }))
     .catch((error) => {
       logger.error(`Email-verified backfill failed: ${error.message}`);

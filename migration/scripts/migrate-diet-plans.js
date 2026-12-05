@@ -12,15 +12,26 @@
  * client - the verbatim GetDietPlanDetails and GetDietPlanMeals queries - and
  * compares what the member saw with what the new day lookup would return.
  * --apply refuses to write unless that replay has zero mismatches.
+ *
+ *   ... -- --apply --verified-by=<dry-run report .json>
+ *
+ * Opt-in: the apply reuses the replay of a passing dry run instead of
+ * replaying every client-day again, but only when that report is a passing
+ * dry run against the same target, at most --max-age-hours (default 24) old,
+ * and the documents planned now are exactly the documents it replayed
+ * (content fingerprint, ignoring only migration.runId / migratedAt).
+ * Validation and plan-field checks still run in full; anything else refuses.
  */
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
+import fs from 'node:fs/promises';
+import path from 'node:path';
 
 import mongoose from 'mongoose';
 
 import logger from '../../src/config/logger.js';
 import DietPlan from '../../src/models/diet-plan.model.js';
 import { closePool } from '../config/mariadb.js';
-import { assertDevelopmentConnection, assertDevelopmentTarget } from '../config/dev-target.js';
+import { assertMigrationConnection, assertMigrationTarget } from '../config/target.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
 import {
   extractDietPlanDates,
@@ -41,9 +52,49 @@ import { writeReport } from '../reports/migration-report.js';
 const LABEL = 'migrate diet plans';
 const ids = (list) => (list.length ? list.join(', ') : 'none');
 
-export const runDietPlanMigration = async ({ apply = false, runId = null } = {}) => {
+const canonical = (value) => {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
+  if (value && typeof value === 'object') {
+    return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`;
+  }
+  return JSON.stringify(value);
+};
+
+/**
+ * Content fingerprint of planned diet documents. Only the per-run fields
+ * (migration.runId, migration.migratedAt) are ignored; works the same on the
+ * in-memory documents and on a report's JSON copy of them.
+ */
+export const dietDocumentsFingerprint = (documents) => {
+  const plain = JSON.parse(JSON.stringify(documents ?? []));
+  for (const d of plain) {
+    if (d.migration) {
+      delete d.migration.runId;
+      delete d.migration.migratedAt;
+    }
+  }
+  return createHash('sha256').update(canonical(plain)).digest('hex');
+};
+
+/** Why a dry-run report cannot stand in for this apply's replay ([] = it can). */
+export const verifiedDryRunReasons = (report, { target, fingerprint, now = new Date(), maxAgeHours = 24 }) => {
+  const reasons = [];
+  if (report?.dryRun !== true) reasons.push('not a dry-run report');
+  if (report?.ready !== true) reasons.push('the dry run did not pass');
+  if (!Array.isArray(report?.replay?.mismatches) || report.replay.mismatches.length !== 0) reasons.push('the dry run has replay mismatches');
+  if (report?.target?.host !== target?.host || report?.target?.database !== target?.database) reasons.push('target differs');
+  if (!Array.isArray(report?.documents) || dietDocumentsFingerprint(report.documents) !== fingerprint) {
+    reasons.push('planned documents differ from the dry run (re-run the dry run)');
+  }
+  const age = (now - new Date(report?.finishedAt)) / 3_600_000;
+  if (!(age >= 0 && age <= maxAgeHours)) reasons.push(`report is ${Number.isFinite(age) ? `${age.toFixed(1)} h` : 'of unknown age'} old (max ${maxAgeHours} h)`);
+  return reasons;
+};
+
+export const runDietPlanMigration = async ({ apply = false, runId = null, verifiedBy = null, maxAgeHours = 24 } = {}) => {
   const dryRun = !apply;
-  const target = assertDevelopmentConnection(undefined, LABEL);
+  if (verifiedBy && dryRun) throw new Error('--verified-by is only for --apply');
+  const target = assertMigrationConnection(undefined, LABEL);
   const id = runId ?? `diet-plans-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
   const source = migrationEnv.source;
   logger.info(`Diet plan migration (${dryRun ? 'DRY RUN' : 'APPLY'}) ${describeMysqlTarget()} [read-only] -> ${target.host}/${target.database}`);
@@ -66,6 +117,15 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
   const documents = migratable.flatMap((r) => r.documents);
   const validationErrors = await validateDocuments(documents);
   const planFields = verifyPlanFields(documents, plans, { legacyInstant });
+  const documentsFingerprint = dietDocumentsFingerprint(documents);
+
+  let verifiedReport = null;
+  if (verifiedBy) {
+    verifiedReport = JSON.parse(await fs.readFile(verifiedBy, 'utf8'));
+    const reasons = verifiedDryRunReasons(verifiedReport, { target, fingerprint: documentsFingerprint, maxAgeHours });
+    if (reasons.length) throw new Error(`Refusing to reuse ${path.basename(verifiedBy)}: ${reasons.join('; ')}`);
+    logger.info(`Replay reused from passing dry run ${verifiedReport.runId} (same ${documents.length} documents, fingerprint ${documentsFingerprint.slice(0, 12)})`);
+  }
 
   // Replay every day of every client whose plans are all migratable.
   const clientIds = new Map(migratable.map((r) => [r.legacyUserId, r.documents[0].clientId]));
@@ -78,7 +138,7 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
     daysByClient.get(userId).push(r.day);
   }
   const foodLegacyId = new Map([...refs.foods].map(([legacyId, f]) => [String(f._id), legacyId]));
-  const replayResult = await replay({
+  const replayResult = verifiedReport ? { ...verifiedReport.replay, reusedFrom: verifiedReport.runId } : await replay({
     documents,
     clients: [...daysByClient].map(([legacyUserId, days]) => ({ legacyUserId, clientId: clientIds.get(legacyUserId), days })),
     legacySelect: async (userId, day) => (await read(legacySelectSql(userId, legacyAppDate(day))))[0] ?? null,
@@ -88,6 +148,7 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
       return meals;
     },
     foodLegacyId,
+    ...(process.env.MIGRATION_REPLAY_CONCURRENCY ? { concurrency: Number(process.env.MIGRATION_REPLAY_CONCURRENCY) } : {}),
   });
 
   const byStatus = {};
@@ -102,7 +163,7 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
   let applied = null;
   if (!dryRun) {
     if (!ready) throw new Error('Refusing to apply: the dry-run checks did not pass (validation errors, plan-field mismatches or replay mismatches)');
-    await DietPlan.syncIndexes();
+    await DietPlan.createIndexes();
     applied = await applyDietPlans(documents);
   }
 
@@ -127,6 +188,7 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
       ...planFields.mismatches.slice(0, 30).map((m) => `    plan ${m.dietPlanId}#${m.segment} ${m.field}: legacy ${JSON.stringify(m.legacy)} / new ${JSON.stringify(m.mongo)}`),
       '',
       '── replay vs legacy runtime ──',
+      ...(replayResult.reusedFrom ? [`replay reused from          : ${replayResult.reusedFrom} (passing dry run, same documents)`] : []),
       `client-days compared        : ${replayResult.days} (${replayResult.assignedDays} with a plan, ${replayResult.emptyDays} without)`,
       `food assignments compared   : ${replayResult.foodsCompared}`,
       `mismatches                  : ${replayResult.mismatches.length}`,
@@ -147,6 +209,7 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
     documents,
     validationErrors,
     planFields,
+    documentsFingerprint,
     replay: replayResult,
     hiddenMealRows: hidden,
     applied,
@@ -160,12 +223,14 @@ export const runDietPlanMigration = async ({ apply = false, runId = null } = {})
 const isEntryPoint = process.argv[1] && process.argv[1].endsWith('migrate-diet-plans.js');
 if (isEntryPoint) {
   const apply = process.argv.includes('--apply');
+  const verifiedBy = process.argv.find((a) => a.startsWith('--verified-by='))?.slice('--verified-by='.length) ?? null;
+  const maxAgeHours = Number(process.argv.find((a) => a.startsWith('--max-age-hours='))?.slice('--max-age-hours='.length) ?? 24);
   Promise.resolve()
     .then(() => assertMigrationEnv())
-    .then(() => assertDevelopmentTarget(process.env, LABEL))
+    .then(() => assertMigrationTarget(process.env, LABEL))
     // No implicit collection or index creation: a dry run must leave MongoDB exactly as it was.
     .then(() => mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false }))
-    .then(() => runDietPlanMigration({ apply }))
+    .then(() => runDietPlanMigration({ apply, verifiedBy, maxAgeHours }))
     .catch((error) => {
       logger.error(`Diet plan migration failed: ${error.message}`);
       process.exitCode = 1;

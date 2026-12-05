@@ -71,6 +71,8 @@ const paymentSchema = new mongoose.Schema(
      */
     originalAmount: { type: Number, default: null },
     discountPercent: { type: Number, default: null },
+    /** GoGetFit Coins spent on this purchase (1 coin = ₹1); absent when none. */
+    coinsRedeemed: { type: Number, default: undefined },
     /** t_payment.status. 'Success' is the only value the legacy data has ever held. */
     status: { type: String, default: null, trim: true },
     paidAt: { type: Date, default: null },

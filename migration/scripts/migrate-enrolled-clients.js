@@ -32,6 +32,9 @@ import GogetfitPlan from '../../src/models/gogetfit-plan.model.js';
 import User from '../../src/models/user.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { assertProductionConnection, describeTargets, isProductionMode } from '../config/production-target.js';
+import { buildEligibilityManifest, loadAllowlist } from '../extractors/eligibility.extractor.js';
+import { writeReport } from '../reports/migration-report.js';
 import {
   countEnrollments,
   countPayments,
@@ -65,16 +68,26 @@ export const runEnrolledClientMigration = async ({
   apply = false,
   linkCoachesByEmail = false,
   runId = null,
+  eligibleUserIds = null,
+  manifestFingerprint = null,
 } = {}) => {
   const dryRun = !apply;
-  const id = runId ?? `enrolled-${new Date().toISOString()}-${randomUUID().slice(0, 6)}`;
+  const id = runId ?? `enrolled-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
+  const scoped = eligibleUserIds instanceof Set;
+  if (isProductionMode() && (!scoped || !manifestFingerprint)) {
+    throw new Error('Production enrollment migration requires the eligible-user manifest and its fingerprint');
+  }
 
   logger.info(
     `Enrolled client migration (${dryRun ? 'DRY RUN' : 'APPLY'}) from ${describeMysqlTarget()} [read-only]`,
   );
 
   const prerequisites = await checkPrerequisites();
-  if (!prerequisites.ready) {
+  if (!prerequisites.ready && dryRun) {
+    // A dry run against a target that has no users/plans yet still validates
+    // the extraction; every row then reports as missing user/plan.
+    logger.warn(`Prerequisites not migrated yet (users ${prerequisites.users}, plans ${prerequisites.plans}); dry run continues and will report every row as unmapped`);
+  } else if (!prerequisites.ready) {
     throw new Error(
       `Prerequisite migrations are missing (users with legacy ids: ${prerequisites.users}, ` +
         `plans: ${prerequisites.plans}). Run migrate:users and migrate:gogetfit-plans first.`,
@@ -88,7 +101,7 @@ export const runEnrolledClientMigration = async ({
   ]);
 
   const [rows, legacyCoupons, legacyCoaches] = await Promise.all([
-    extractEnrollments(),
+    extractEnrollments(scoped ? { userIds: eligibleUserIds } : {}),
     extractCoupons(),
     // Always read m_coach: the coach's name is preserved on every enrollment,
     // whether or not the opt-in link resolves a Coach document.
@@ -132,6 +145,7 @@ export const runEnrolledClientMigration = async ({
       `Malformed dates             : ${c.malformedDate.length}`,
       `Duplicate legacy ids        : ${c.duplicateLegacyId.length}`,
       `Unknown payment status      : ${c.unknownPaymentStatus.length}`,
+      `Changed since migration     : ${c.changedSinceMigration.length}  (protected, not overwritten)`,
       '',
       `Legacy columns present      : ${migrationEnv.enrollmentTable}(${columns.enrollment.length}), ${migrationEnv.paymentTable}(${columns.payment.length})`,
       columns.enrollmentMissing.length > 0
@@ -167,7 +181,33 @@ export const runEnrolledClientMigration = async ({
     );
   }
 
-  return { summary, verify };
+  const report = {
+    runId: id,
+    dryRun,
+    targets: describeTargets(),
+    finishedAt: new Date().toISOString(),
+    eligibility: scoped ? { users: eligibleUserIds.size, fingerprint: manifestFingerprint } : null,
+    source: { enrollmentRows: sourceEnrollments, paymentRows: sourcePayments, extracted: rows.length },
+    counts: {
+      inspected: summary.inspected,
+      toCreate: summary.toCreate,
+      toUpdate: summary.toUpdate,
+      unchanged: summary.unchanged,
+      created: summary.created,
+      updated: summary.updated,
+      skipped: summary.skipped.length,
+      errors: summary.errors.length,
+      ...Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v.length])),
+    },
+    conflicts: c,
+    skipped: summary.skipped,
+    errors: summary.errors,
+    verify,
+  };
+  const file = await writeReport(report);
+  logger.info(`Report written to ${file}`);
+
+  return { summary, verify, report };
 };
 
 /**
@@ -247,12 +287,31 @@ const isEntryPoint = process.argv[1] && process.argv[1].endsWith('migrate-enroll
 if (isEntryPoint) {
   const apply = process.argv.includes('--apply');
   const linkCoachesByEmail = process.argv.includes('--link-coaches-by-email');
+  const eligible = process.argv.includes('--eligible');
+  const allowlist = process.argv.find((a) => a.startsWith('--allowlist='))?.slice('--allowlist='.length) ?? null;
+  const expectedFingerprint = process.argv.find((a) => a.startsWith('--manifest-fingerprint='))?.slice('--manifest-fingerprint='.length) ?? null;
 
   Promise.resolve()
     .then(() => assertMigrationEnv())
+    .then(() => logger.info(describeTargets()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => EnrolledClient.syncIndexes())
-    .then(() => runEnrolledClientMigration({ apply, linkCoachesByEmail }))
+    .then(() => (isProductionMode() ? assertProductionConnection() : null))
+    .then(() => (process.argv.includes('--apply') ? EnrolledClient.createIndexes() : null))
+    .then(async () => {
+      if (allowlist && eligible) throw new Error('Pass --eligible or --allowlist=<csv>, not both');
+      if (!eligible && !allowlist) return runEnrolledClientMigration({ apply, linkCoachesByEmail });
+      const manifest = allowlist ? await loadAllowlist(allowlist) : await buildEligibilityManifest();
+      logger.info(`Eligible-user manifest: ${manifest.users} users, fingerprint ${manifest.fingerprint}`);
+      if (expectedFingerprint && expectedFingerprint !== manifest.fingerprint) {
+        throw new Error(`Eligible-user manifest changed: expected ${expectedFingerprint}, source now gives ${manifest.fingerprint}`);
+      }
+      return runEnrolledClientMigration({
+        apply,
+        linkCoachesByEmail,
+        eligibleUserIds: new Set(manifest.userIds),
+        manifestFingerprint: expectedFingerprint ?? (isProductionMode() ? null : manifest.fingerprint),
+      });
+    })
     .catch((error) => {
       logger.error(`Enrolled client migration failed: ${error.message}`);
       logger.debug(error.stack);

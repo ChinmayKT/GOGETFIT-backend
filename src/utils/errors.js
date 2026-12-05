@@ -68,6 +68,8 @@ export const ERROR_CODES = {
   // A Daily Update can only be submitted for today; past days are read-only.
   DAILY_UPDATE_DAY_CLOSED: 'DAILY_UPDATE_DAY_CLOSED',
   COUPON_NOT_FOUND: 'COUPON_NOT_FOUND',
+  // Cart: Coins chosen with no coin balance to spend.
+  NO_COINS: 'NO_COINS',
   // Cart: one active entry per member, coach and plan.
   CART_ITEM_EXISTS: 'CART_ITEM_EXISTS',
   CART_ITEM_NOT_FOUND: 'CART_ITEM_NOT_FOUND',

@@ -1,5 +1,12 @@
 import 'dotenv/config';
 
+import {
+  assertCliFlags,
+  assertNotProductionTarget,
+  assertProductionTarget,
+  isProductionMode,
+} from './production-target.js';
+
 const int = (value, fallback) => {
   const parsed = Number.parseInt(value, 10);
   return Number.isNaN(parsed) ? fallback : parsed;
@@ -90,6 +97,14 @@ export const assertMigrationEnv = ({ requireMysql = true } = {}) => {
       `Refusing to connect to the production legacy database "${database}". Set MIGRATION_ALLOW_PRODUCTION=true to override.`,
     );
   }
+
+  // Production-target and command-line rails (production-target.js): every
+  // script that calls this gets them, so no script can write to the
+  // production MongoDB without MIGRATION_TARGET=production and a confirmed
+  // --apply, and `--dry-run --apply` is refused everywhere.
+  assertCliFlags();
+  if (isProductionMode()) assertProductionTarget({ requireMysql });
+  else assertNotProductionTarget();
 };
 
 /** Connection details safe to log - never includes the password. */

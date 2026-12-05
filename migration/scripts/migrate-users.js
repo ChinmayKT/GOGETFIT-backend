@@ -23,6 +23,8 @@ import MigrationConflict, {
 } from '../../src/models/migration-conflict.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { assertProductionConnection, describeTargets, isProductionMode } from '../config/production-target.js';
+import { buildEligibilityManifest, loadAllowlist } from '../extractors/eligibility.extractor.js';
 import { extractUsersArray } from '../extractors/user.extractor.js';
 import { transformLegacyUser } from '../transformers/user.transformer.js';
 import { detectConflicts, persistConflicts } from '../identity/conflict-detector.js';
@@ -37,28 +39,62 @@ import {
   writeReport,
 } from '../reports/migration-report.js';
 
-const parseArgs = (argv) => {
-  const args = { apply: false, limit: null, runId: null };
+export const parseArgs = (argv) => {
+  const args = { apply: false, limit: null, runId: null, eligible: false, manifestFingerprint: null };
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index];
     if (arg === '--apply') args.apply = true;
     else if (arg === '--limit') args.limit = Number.parseInt(argv[++index], 10);
     else if (arg === '--run-id') args.runId = argv[++index];
+    else if (arg === '--eligible') args.eligible = true;
+    else if (arg.startsWith('--manifest-fingerprint=')) args.manifestFingerprint = arg.slice('--manifest-fingerprint='.length);
+    else if (arg.startsWith('--allowlist=')) args.allowlist = arg.slice('--allowlist='.length);
   }
 
   return args;
 };
 
-export const runMigration = async ({ apply = false, limit = null, runId = null } = {}) => {
+/**
+ * Narrows whole-table identity results to the eligible users. Conflicts are
+ * detected across EVERY legacy account first, so an eligible user who shares
+ * a phone with a non-eligible account is still caught; only then are the
+ * candidates and the conflicts that matter to this run kept.
+ */
+export const scopeToEligible = ({ migratable, conflicts, duplicateGroups }, eligibleUserIds) => {
+  const isEligible = (id) => eligibleUserIds.has(Number(id));
+  return {
+    migratable: migratable.filter((member) => isEligible(member.legacyUserId)),
+    conflicts: conflicts.filter((conflict) => conflict.legacyUserIds.some(isEligible)),
+    duplicateGroups: duplicateGroups.filter((group) => group.members.some((m) => isEligible(m.legacyUserId))),
+  };
+};
+
+export const runMigration = async ({
+  apply = false,
+  limit = null,
+  runId = null,
+  eligibleUserIds = null,
+  manifestFingerprint = null,
+} = {}) => {
   const id = runId || `run-${new Date().toISOString().replace(/[:.]/g, '-')}-${crypto.randomBytes(3).toString('hex')}`;
   const dryRun = !apply;
+  const scoped = eligibleUserIds instanceof Set;
+
+  if (isProductionMode()) {
+    if (!scoped || !manifestFingerprint) throw new Error('Production user migration requires the eligible-user manifest and its fingerprint');
+    if (limit !== null) throw new Error('--limit is not allowed in production mode');
+  }
 
   const report = createReport(id, {
     dryRun,
     source: migrationEnv.source,
     database: migrationEnv.mysql.database,
   });
+  report.targets = describeTargets();
+  if (scoped) {
+    report.eligibility = { users: eligibleUserIds.size, fingerprint: manifestFingerprint };
+  }
 
   logger.info(`Migration run ${id} (${dryRun ? 'DRY RUN' : 'APPLY'}) from ${describeMysqlTarget()}`);
   logger.info(`legacy.source will be recorded as "${migrationEnv.source}"`);
@@ -75,7 +111,17 @@ export const runMigration = async ({ apply = false, limit = null, runId = null }
   report.counts.transformed = transformed.length;
 
   // STEP 3 + 4 + 5: classify missing/invalid phones and duplicate phone groups.
-  const { migratable, conflicts, duplicateGroups } = detectConflicts(transformed);
+  // Always across the whole extracted table; then, for an eligibility-scoped
+  // run, narrowed to the eligible users (see scopeToEligible).
+  const detected = detectConflicts(transformed);
+  const { migratable, conflicts, duplicateGroups } = scoped
+    ? scopeToEligible(detected, eligibleUserIds)
+    : detected;
+  const inScope = (legacyUserId) => !scoped || eligibleUserIds.has(Number(legacyUserId));
+  if (scoped) {
+    const found = new Set(transformed.map((t) => Number(t.legacyUserId)));
+    report.counts.eligibleNotFoundInSource = [...eligibleUserIds].filter((u) => !found.has(u)).length;
+  }
 
   report.conflicts.total = conflicts.length;
   for (const conflict of conflicts) {
@@ -83,9 +129,13 @@ export const runMigration = async ({ apply = false, limit = null, runId = null }
   }
 
   report.counts.duplicatePhoneUsers = duplicateGroups.reduce(
-    (total, group) => total + group.members.length,
+    (total, group) => total + group.members.filter((member) => inScope(member.legacyUserId)).length,
     0,
   );
+  if (scoped) {
+    report.counts.duplicatePhoneGroups = duplicateGroups.length;
+    report.counts.duplicatePhoneAccountsInGroups = duplicateGroups.reduce((t, g) => t + g.members.length, 0);
+  }
   report.counts.invalidPhone = conflicts.filter(
     (conflict) => conflict.type === CONFLICT_TYPES.INVALID_LEGACY_PHONE,
   ).length;
@@ -93,9 +143,11 @@ export const runMigration = async ({ apply = false, limit = null, runId = null }
     (conflict) => conflict.type === CONFLICT_TYPES.MISSING_LEGACY_PHONE,
   ).length;
 
-  const persisted = await persistConflicts(id, conflicts);
+  // A dry run writes nothing - not even conflict records.
+  const persisted = apply ? await persistConflicts(id, conflicts) : { created: 0, existing: 0 };
   report.conflicts.created = persisted.created;
   report.conflicts.existing = persisted.existing;
+  if (!apply) report.notes.push(`Dry run: ${conflicts.length} conflict(s) reported, not persisted`);
 
   if (duplicateGroups.length > 0) {
     logger.warn(
@@ -116,7 +168,13 @@ export const runMigration = async ({ apply = false, limit = null, runId = null }
     if (!group) continue;
 
     const { admitted, excluded } = applyResolution(conflict, group.members);
-    admittedFromResolutions.push(...admitted);
+    const admittedInScope = admitted.filter((member) => inScope(member.legacyUserId));
+    if (admittedInScope.length < admitted.length) {
+      report.notes.push(
+        `Conflict ${conflict._id} (${conflict.phone}) admits non-eligible user(s) ${admitted.filter((m) => !inScope(m.legacyUserId)).map((m) => m.legacyUserId).join(', ')}; not migrated in this run`,
+      );
+    }
+    admittedFromResolutions.push(...admittedInScope);
 
     report.notes.push(
       `Conflict ${conflict._id} (${conflict.phone}) resolved via ${conflict.resolution.strategy}: admitted ${admitted.map((member) => member.legacyUserId).join(', ') || 'none'}; excluded ${excluded.join(', ') || 'none'}`,
@@ -159,7 +217,9 @@ export const runMigration = async ({ apply = false, limit = null, runId = null }
   report.counts.phoneCollision = partition.phoneCollision.length;
 
   if (partition.conflicts.length > 0) {
-    const collisionPersisted = await persistConflicts(id, partition.conflicts);
+    const collisionPersisted = apply
+      ? await persistConflicts(id, partition.conflicts)
+      : { created: 0, existing: 0 };
     report.conflicts.total += partition.conflicts.length;
     report.conflicts.created += collisionPersisted.created;
     for (const conflict of partition.conflicts) {
@@ -210,10 +270,22 @@ if (isEntryPoint) {
   const args = parseArgs(process.argv.slice(2));
 
   Promise.resolve()
-    .then(assertMigrationEnv)
+    .then(() => assertMigrationEnv())
+    .then(() => logger.info(describeTargets()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Promise.all([User.syncIndexes(), MigrationConflict.syncIndexes()]))
-    .then(() => runMigration(args))
+    .then(() => (isProductionMode() ? assertProductionConnection() : null))
+    // createIndexes never drops an index; a dry run creates nothing.
+    .then(() => (args.apply ? Promise.all([User.createIndexes(), MigrationConflict.createIndexes()]) : null))
+    .then(async () => {
+      if (args.allowlist && args.eligible) throw new Error('Pass --eligible or --allowlist=<csv>, not both');
+      if (!args.eligible && !args.allowlist) return runMigration(args);
+      const manifest = args.allowlist ? await loadAllowlist(args.allowlist) : await buildEligibilityManifest();
+      logger.info(`Eligible-user manifest: ${manifest.users} users, fingerprint ${manifest.fingerprint}`);
+      if (args.manifestFingerprint && args.manifestFingerprint !== manifest.fingerprint) {
+        throw new Error(`Eligible-user manifest changed: expected ${args.manifestFingerprint}, source now gives ${manifest.fingerprint}`);
+      }
+      return runMigration({ ...args, eligibleUserIds: new Set(manifest.userIds), manifestFingerprint: args.manifestFingerprint ?? (isProductionMode() ? null : manifest.fingerprint) });
+    })
     .catch((error) => {
       logger.error(`Migration failed: ${error.message}`);
       logger.debug(error.stack);

@@ -135,7 +135,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => FreeDietPlan.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? FreeDietPlan.createIndexes() : null))
     .then(() => runFreeDietPlanMigration({ apply }))
     .catch((error) => {
       logger.error(`Free diet plan migration failed: ${error.message}`);

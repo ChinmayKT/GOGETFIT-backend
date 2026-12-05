@@ -159,6 +159,20 @@ test('the optional video is kept; week number counts from the plan start', async
   assert.equal(res.body.data.weeklyUpdate.weekNumber, 3);
 });
 
+test('a video up to 30 MB is kept; one over 30 MB is refused with a clear message, and nothing is stored', async () => {
+  await enroll(member, coachA, { hasStarted: true, startDate: new Date(`${addCalendarDays(today(), -15)}T00:00:00Z`) });
+  const sized = (bytes) => Buffer.concat([mp4(), Buffer.alloc(bytes - mp4().length, 0x05)]);
+
+  const big = await upload('video', sized(30 * 1024 * 1024 + 1), { contentType: 'video/mp4' });
+  assert.equal(big.status, 400);
+  assert.equal(big.body.error.code, 'FILE_TOO_LARGE');
+  assert.equal(big.body.error.message, 'Video size must not exceed 30 MB.');
+
+  const atLimit = await upload('video', sized(30 * 1024 * 1024), { contentType: 'video/mp4' });
+  assert.equal(atLimit.status, 200, JSON.stringify(atLimit.body));
+  assert.ok(atLimit.body.data.weeklyUpdate.progressMedia.video.url);
+});
+
 test('every measurement is required', async () => {
   await enroll(member, coachA);
   await photos();

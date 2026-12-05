@@ -91,7 +91,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => GogetfitPlan.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? GogetfitPlan.createIndexes() : null))
     .then(() => runGogetfitPlanMigration({ apply }))
     .catch((error) => {
       logger.error(`GoGetFit plan migration failed: ${error.message}`);

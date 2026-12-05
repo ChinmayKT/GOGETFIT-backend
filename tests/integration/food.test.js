@@ -159,7 +159,7 @@ test('regex metacharacters in the search term are never executed; brackets are p
 
   // Searched by its word: brackets do not change what matches.
   const res = await list('?search=' + encodeURIComponent('(Cooked)'));
-  assert.deepEqual(res.body.data.foods.map((f) => f.name), ['Rice (Cooked)', 'Rice Cooked']);
+  assert.deepEqual(res.body.data.foods.map((f) => f.name), ['Rice Cooked', 'Rice (Cooked)']);
   // A regex as input is never run as one: punctuation alone is no search.
   const pattern = await list('?search=' + encodeURIComponent('.*['));
   assert.equal(pattern.status, 200);

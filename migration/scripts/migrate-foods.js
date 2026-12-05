@@ -162,7 +162,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Food.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? Food.createIndexes() : null))
     .then(() => runFoodMigration({ apply }))
     .catch((error) => {
       logger.error(`Food migration failed: ${error.message}`);

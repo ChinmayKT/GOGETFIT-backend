@@ -272,3 +272,20 @@ test('rollback removes only the named run, only when manifest and database agree
   assert.deepEqual(left.map((d) => d.migration?.runId ?? 'app').sort(), ['app', 'r-B', 'r-B'].sort());
   assert.ok(left.some((d) => String(d._id) === String(appMade._id)), 'pre-existing document untouched');
 });
+
+test('apply --reuse-replay: skips the per-day legacy replay, still refuses when the source changed since the dry run', async () => {
+  const report = await dryRun();
+  const noReplay = { legacySelect: async () => { throw new Error('replay must not run'); }, legacyContent: async () => { throw new Error('replay must not run'); } };
+
+  const changed = legacy();
+  changed.exercises[0].reps_count = '20';
+  await assert.rejects(
+    apply(report.reportFile, { rows: changed, runtime: noReplay, reuseReplay: true }),
+    /source fingerprint differs/,
+  );
+  assert.equal(await WorkoutPlan.countDocuments(), 0, 'a refused apply writes nothing');
+
+  const done = await apply(report.reportFile, { runtime: noReplay, reuseReplay: true });
+  assert.equal(done.status, 'complete');
+  assert.equal(await WorkoutPlan.countDocuments(), 4);
+});

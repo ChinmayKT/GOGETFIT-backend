@@ -245,7 +245,7 @@ export const ACTIVE_FOOD_SORT_KEYS = ['calories', 'fat', 'carbs', 'protein'];
  * GET /api/foods query: the list query above, with the sort limited to the
  * four nutrients. `sortBy` alone sorts ascending; `sortOrder` without a
  * `sortBy` is rejected (there is nothing for it to order). With neither, the
- * default order (name A-Z) is unchanged.
+ * default order (newest first) is unchanged.
  */
 export const validateActiveFoodListQuery = (query = {}) => {
   const out = validateFoodListQuery(query);

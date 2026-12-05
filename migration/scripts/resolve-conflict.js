@@ -16,6 +16,30 @@ import MigrationConflict, {
 } from '../../src/models/migration-conflict.model.js';
 import { listPendingConflicts } from '../identity/conflict-detector.js';
 import { resolveConflict } from '../identity/conflict-resolver.js';
+import { assertMigrationEnv } from '../config/migration.env.js';
+import {
+  assertProductionConnection,
+  assertProductionWriteConfirmed,
+  describeTargets,
+  isProductionMode,
+} from '../config/production-target.js';
+
+/** Commands that record a decision (write to migrationconflicts). */
+export const WRITE_COMMANDS = new Set(['keep-one', 'reassign', 'exclude-all']);
+
+/**
+ * The environment rails every invocation passes before connecting:
+ *   - assertMigrationEnv: refuses a production target outside
+ *     MIGRATION_TARGET=production, and in production mode checks NODE_ENV,
+ *     TZ and the exact expected cluster/database;
+ *   - a decision (keep-one/reassign/exclude-all) in production mode must
+ *     also name the target: --confirm-production=<host>/<database>.
+ * Read commands (list/show) need no confirmation.
+ */
+export const assertResolveTarget = (command, argv = process.argv.slice(2), env = process.env) => {
+  assertMigrationEnv({ requireMysql: false });
+  if (WRITE_COMMANDS.has(command)) assertProductionWriteConfirmed(argv, env);
+};
 
 const flagValue = (argv, flag, fallback) => {
   const index = argv.indexOf(flag);
@@ -73,7 +97,7 @@ const commands = {
     const decidedBy = flagValue(argv, '--by', null);
 
     const assignments = rest
-      .filter((token) => token.includes('='))
+      .filter((token) => token.includes('=') && !token.startsWith('--'))
       .map((token) => {
         const [legacyUserId, phone] = token.split('=');
         return { legacyUserId: Number(legacyUserId), phone };
@@ -121,11 +145,15 @@ const run = async () => {
     return;
   }
 
-  await mongoose.connect(process.env.MONGODB_URI);
+  assertResolveTarget(command);
+  logger.info(describeTargets());
+  await mongoose.connect(process.env.MONGODB_URI, { autoIndex: false, autoCreate: false });
+  if (isProductionMode()) assertProductionConnection();
   await handler(argv);
 };
 
-run()
+const isEntryPoint = process.argv[1] && process.argv[1].endsWith('resolve-conflict.js');
+if (isEntryPoint) run()
   .catch((error) => {
     logger.error(error.message);
     process.exitCode = 1;

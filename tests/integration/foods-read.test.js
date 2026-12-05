@@ -72,7 +72,7 @@ test('paged on the server, in the admin list\'s shape and rows', async () => {
   assert.deepEqual(res.body.data.pagination, { page: 2, pageSize: 10, total: 25, totalPages: 3 });
   assert.equal(res.body.data.foods.length, 10);
   const [row] = res.body.data.foods;
-  assert.equal(row.name, 'Food 011', 'name order, as the admin list');
+  assert.equal(row.name, 'Food 015', 'newest first, as the admin list');
   for (const key of ['id', 'name', 'foodType', 'brand', 'servingUnit', 'servingQuantity', 'calories', 'fat', 'carbs', 'protein', 'image']) {
     assert.ok(key in row, key);
   }
@@ -184,11 +184,11 @@ test('sorting keeps search, foodType and the active-only rule', async () => {
   assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 25, total: 2, totalPages: 1 });
 });
 
-test('no sort parameters: name A-Z as before', async () => {
-  await seedFood({ name: 'Zucchini', calories: 1 });
+test('no sort parameters: newest first', async () => {
   await seedFood({ name: 'Almonds', calories: 600 });
+  await seedFood({ name: 'Zucchini', calories: 1 });
 
-  assert.deepEqual(names(await foods()), ['Almonds', 'Zucchini']);
+  assert.deepEqual(names(await foods()), ['Zucchini', 'Almonds']);
 });
 
 test('a bad sortBy or sortOrder is a 400', async () => {

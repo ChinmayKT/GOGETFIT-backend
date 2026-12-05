@@ -98,11 +98,18 @@ export const extractEnrollments = async (options = {}) => {
   const left = enrollment.map((c) => `e.\`${c}\``).join(', ');
   const right = payment.map((c) => `p.\`${c}\` AS \`p_${c}\``).join(', ');
 
+  // `userIds` (the eligible-user manifest) narrows the read to those users'
+  // enrollments - ALL of them, any year, any state: eligibility picks users,
+  // never which of their enrollments migrate.
+  const userIds = options.userIds ? [...options.userIds] : null;
+  if (userIds && userIds.length === 0) return [];
   return query(
     `SELECT ${left}, ${right}
        FROM \`${enrollmentTable}\` e
        LEFT JOIN \`${paymentTable}\` p ON p.transaction_id = e.transaction_id
+      ${userIds ? 'WHERE e.user_id IN (?)' : ''}
       ORDER BY e.enrollment_id ASC`,
+    userIds ? [userIds] : [],
   );
 };
 

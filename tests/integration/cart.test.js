@@ -10,6 +10,8 @@ import Coupon from '../../src/models/coupon.model.js';
 import CartItem from '../../src/models/cart-item.model.js';
 import EnrolledClient from '../../src/models/enrolled-client.model.js';
 import GogetfitPlan from '../../src/models/gogetfit-plan.model.js';
+import GoGetFitCoins from '../../src/models/gogetfit-coins.model.js';
+import Streak from '../../src/models/streak.model.js';
 import { clearTestDb, connectTestDb, disconnectTestDb, startTestServer } from '../helpers/test-server.js';
 
 let server;
@@ -325,6 +327,105 @@ test('the purchase price comes from the plan and the coupon, not from the client
   assert.equal(enrollment.payment.originalAmount, 4999);
   assert.equal(enrollment.payment.discountPercent, 10);
   assert.equal(String(enrollment.couponId), String(coupon._id));
+});
+
+test('a hidden coupon works when its exact code is typed, and its id is never given out', async () => {
+  const hidden = await seedCoupon({ code: 'DUMMYNOT', visibility: 'private' });
+  const added = await addToCart({ coachId: String(coach._id), planId: String(plan._id) });
+  const id = added.body.data.item.id;
+
+  const quote = await server.request('POST', `/api/users/me/cart/${id}/quote`, {
+    token: memberToken, body: { couponCode: 'dummynot' },
+  });
+  assert.equal(quote.status, 200, JSON.stringify(quote.body));
+  assert.equal(quote.body.data.item.pricing.coupon.code, 'DUMMYNOT');
+  assert.equal(quote.body.data.item.pricing.coupon.id, null);
+
+  // The app sends an id-less coupon back by code.
+  const res = await purchase(id, { paymentReference: 'pay_test_hidden', couponCode: 'DUMMYNOT' });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const enrollment = await EnrolledClient.findOne({ userId: member._id }).lean();
+  assert.equal(enrollment.payment.discountPercent, 10);
+  assert.equal(String(enrollment.couponId), String(hidden._id));
+});
+
+// ─── coins ───────────────────────────────────────────────────────────────────
+
+const seedCoins = (balance) => GoGetFitCoins.create({ clientId: member._id, userId: member._id, balance, totalEarned: balance });
+const quoteWith = (id, body) => server.request('POST', `/api/users/me/cart/${id}/quote`, { token: memberToken, body });
+
+test('coins: 1 coin = ₹1, capped by the balance and by the price, never deducted by a quote', async () => {
+  const id = (await addToCart({ coachId: String(coach._id), planId: String(plan._id) })).body.data.item.id;
+  await seedCoins(650);
+
+  const res = await quoteWith(id, { useCoins: true });
+  assert.equal(res.status, 200, JSON.stringify(res.body));
+  const p = res.body.data.item.pricing;
+  assert.deepEqual([p.originalAmount, p.discountAmount, p.finalAmount, p.coupon], [4999, 650, 4349, null]);
+  assert.deepEqual(p.coins, { redeemed: 650, balance: 650 });
+
+  await GoGetFitCoins.updateOne({ clientId: member._id }, { $set: { balance: 9000 } });
+  const capped = (await quoteWith(id, { useCoins: true })).body.data.item.pricing;
+  assert.deepEqual([capped.discountAmount, capped.finalAmount, capped.coins.redeemed], [4999, 0, 4999]);
+  assert.equal((await GoGetFitCoins.findOne({ clientId: member._id }).lean()).balance, 9000);
+});
+
+test('coins: none to spend is a 400, and coins with a coupon are refused', async () => {
+  const id = (await addToCart({ coachId: String(coach._id), planId: String(plan._id) })).body.data.item.id;
+  const none = await quoteWith(id, { useCoins: true });
+  assert.equal(none.status, 400);
+  assert.equal(none.body.error.code, 'NO_COINS');
+
+  await seedCoins(0);
+  assert.equal((await quoteWith(id, { useCoins: true })).body.error.code, 'NO_COINS');
+
+  await seedCoupon({ code: 'SAVE10' });
+  const both = await quoteWith(id, { useCoins: true, couponCode: 'SAVE10' });
+  assert.equal(both.status, 400);
+  assert.equal(both.body.error.code, 'VALIDATION_ERROR');
+});
+
+test('coins: the purchase spends them once, records them, and a retry spends nothing more', async () => {
+  const id = (await addToCart({ coachId: String(coach._id), planId: String(plan._id) })).body.data.item.id;
+  await seedCoins(650);
+
+  const res = await purchase(id, { paymentReference: 'pay_coins', useCoins: true });
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const enrollment = await EnrolledClient.findOne({ userId: member._id }).lean();
+  assert.deepEqual(
+    [enrollment.payment.amount, enrollment.payment.originalAmount, enrollment.payment.coinsRedeemed, enrollment.couponId],
+    [4349, 4999, 650, null],
+  );
+  assert.equal((await GoGetFitCoins.findOne({ clientId: member._id }).lean()).balance, 0);
+
+  assert.equal((await purchase(id, { paymentReference: 'pay_coins', useCoins: true })).status, 200);
+  assert.equal((await GoGetFitCoins.findOne({ clientId: member._id }).lean()).balance, 0);
+});
+
+test('coins: spending them never touches the streak', async () => {
+  const id = (await addToCart({ coachId: String(coach._id), planId: String(plan._id) })).body.data.item.id;
+  await seedCoins(650);
+  await Streak.create({ clientId: member._id, userId: member._id, currentStreak: 12, planDays: 84, lastUpdatedDate: '2026-11-30' });
+  const before = await Streak.findOne({ clientId: member._id }).lean();
+
+  assert.equal((await purchase(id, { paymentReference: 'pay_coins_streak', useCoins: true })).status, 201);
+  const after = await Streak.findOne({ clientId: member._id }).lean();
+  assert.deepEqual(
+    [after.currentStreak, after.planDays, after.lastUpdatedDate, String(after.updatedAt)],
+    [12, 84, '2026-11-30', String(before.updatedAt)],
+  );
+});
+
+test('coins: a purchase that fails after spending them gives them all back', async () => {
+  const id = (await addToCart({ coachId: String(coach._id), planId: String(plan._id) })).body.data.item.id;
+  await seedCoins(650);
+  // A fully booked coach: the slot claim fails after the coins were spent.
+  await Coach.updateOne({ _id: coach._id }, { $set: { 'profile.monthlySlots': 0 } });
+
+  const res = await purchase(id, { paymentReference: 'pay_coins_fail', useCoins: true });
+  assert.notEqual(res.status, 201);
+  assert.equal((await GoGetFitCoins.findOne({ clientId: member._id }).lean()).balance, 650);
+  assert.equal(await EnrolledClient.countDocuments({ userId: member._id }), 0);
 });
 
 test('a retried purchase is idempotent: one enrollment, not two', async () => {

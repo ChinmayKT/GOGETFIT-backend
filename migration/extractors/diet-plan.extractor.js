@@ -15,7 +15,7 @@ export const read = async (sql, params = [], attempts = 4) => {
     try {
       return await query(sql, params);
     } catch (error) {
-      if (i >= attempts || !/ETIMEDOUT|ECONNRESET|PROTOCOL_CONNECTION_LOST|closed/i.test(`${error.code} ${error.message}`)) {
+      if (i >= attempts || !/ETIMEDOUT|ECONNRESET|EPIPE|PROTOCOL_CONNECTION_LOST|PROTOCOL_SEQUENCE_TIMEOUT|closed/i.test(`${error.code} ${error.message}`)) {
         throw error;
       }
     }

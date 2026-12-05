@@ -26,6 +26,8 @@ import 'dotenv/config';
 import mongoose from 'mongoose';
 
 import Questionnaire from '../../src/models/questionnaire.model.js';
+import { assertMigrationEnv } from '../config/migration.env.js';
+import { describeTargets } from '../config/production-target.js';
 
 const apply = process.argv.includes('--apply');
 
@@ -36,6 +38,8 @@ const BROKEN = {
 
 const run = async () => {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required');
+  assertMigrationEnv({ requireMysql: false });
+  console.log(describeTargets());
   await mongoose.connect(process.env.MONGODB_URI);
   console.log(`database: ${mongoose.connection.name}`);
   console.log(apply ? 'mode: APPLY' : 'mode: dry run (pass --apply to write)');

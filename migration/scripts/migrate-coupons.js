@@ -113,7 +113,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Coupon.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? Coupon.createIndexes() : null))
     .then(() => runCouponMigration({ apply }))
     .catch((error) => {
       logger.error(`Coupon migration failed: ${error.message}`);

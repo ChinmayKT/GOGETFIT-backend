@@ -215,10 +215,9 @@ const inRange = (value, field) =>
  * THE profile-complete rule - the only place it is decided. profileCompleted is
  * true only when ALL of these hold:
  *
- *   1. the email is verified (isEmailVerified === true)
- *   2. basic profile: name, dateOfBirth (a real date), age, gender (male/female),
+ *   1. basic profile: name, dateOfBirth (a real date), age, gender (male/female),
  *      city, email, profilePicture
- *   3. fitnessProfile with VALID values:
+ *   2. fitnessProfile with VALID values:
  *        height, weight, bodyFatPercentage, bmr, tdee - numbers within the
  *          ranges the profile save accepts
  *        activityLevel, foodType, goal - the app's own enum values
@@ -230,8 +229,7 @@ export const isProfileComplete = (profile = {}) => {
   const fp = profile?.fitnessProfile;
   if (!fp || typeof fp !== 'object') return false;
   return Boolean(
-    profile.isEmailVerified === true &&
-      filled(profile.name) &&
+    filled(profile.name) &&
       profile.dateOfBirth instanceof Date &&
       !Number.isNaN(profile.dateOfBirth.getTime()) &&
       typeof profile.age === 'number' &&

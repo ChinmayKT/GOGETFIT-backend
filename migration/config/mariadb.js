@@ -5,6 +5,10 @@ import { migrationEnv, describeMysqlTarget } from './migration.env.js';
 
 let pool = null;
 
+// A statement that runs longer than this fails instead of waiting forever on
+// a connection the network silently dropped; read() then retries it.
+const QUERY_TIMEOUT_MS = Number(process.env.MIGRATION_MYSQL_QUERY_TIMEOUT_MS || 300_000);
+
 const READ_ONLY_STATEMENT = /^\s*(SELECT|SHOW|DESCRIBE|DESC|EXPLAIN)\b/i;
 
 /**
@@ -28,11 +32,15 @@ export const getPool = () => {
     user: migrationEnv.mysql.user,
     password: migrationEnv.mysql.password,
     waitForConnections: true,
-    connectionLimit: 4,
+    // Default 4; MIGRATION_MYSQL_CONNECTION_LIMIT raises it for long replays (owner-approved load).
+    connectionLimit: Number(process.env.MIGRATION_MYSQL_CONNECTION_LIMIT || 4),
     // Applies to every connection handed out by the pool.
     connectAttributes: { program_name: 'gogetfit-migration-readonly' },
     dateStrings: true,
     multipleStatements: false,
+    // Detect half-open sockets (network blip, NAT timeout) instead of hanging.
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 10_000,
   });
 
   pool.on('connection', (connection) => {
@@ -46,7 +54,7 @@ export const getPool = () => {
 /** Parameterized read. Never build SQL by string concatenation. */
 export const query = async (sql, params = []) => {
   assertReadOnly(sql);
-  const [rows] = await getPool().query(sql, params);
+  const [rows] = await getPool().query({ sql, timeout: QUERY_TIMEOUT_MS }, params);
   return rows;
 };
 

@@ -39,9 +39,16 @@ export const validateAddToCart = (body = {}) => {
   };
 };
 
-/** A coupon may be named by id or by code; neither is required. */
+/**
+ * A coupon may be named by id or by code, or `useCoins: true` spends the
+ * member's GoGetFit Coins; none is required. Coins and a coupon never stack.
+ */
 const validateCouponChoice = (body) => {
-  const out = { couponId: null, couponCode: null };
+  const out = { couponId: null, couponCode: null, useCoins: false };
+  if (body.useCoins !== undefined && body.useCoins !== null) {
+    if (typeof body.useCoins !== 'boolean') fail('useCoins must be a boolean');
+    out.useCoins = body.useCoins;
+  }
   if (body.couponId !== undefined && body.couponId !== null && body.couponId !== '') {
     out.couponId = objectId(body.couponId, 'couponId');
   }
@@ -51,16 +58,17 @@ const validateCouponChoice = (body) => {
     if (code.length > 40) fail('couponCode must be at most 40 characters');
     out.couponCode = code;
   }
+  if (out.useCoins && (out.couponId || out.couponCode)) fail('Use either coins or a coupon, not both');
   return out;
 };
 
 export const validateQuote = (body = {}) => {
-  assertShape(body, ['couponId', 'couponCode']);
+  assertShape(body, ['couponId', 'couponCode', 'useCoins']);
   return validateCouponChoice(body);
 };
 
 export const validatePurchase = (body = {}) => {
-  assertShape(body, ['couponId', 'couponCode', 'paymentReference', 'paymentMethod']);
+  assertShape(body, ['couponId', 'couponCode', 'useCoins', 'paymentReference', 'paymentMethod']);
 
   /**
    * The payment gateway's own reference. It is what makes the purchase

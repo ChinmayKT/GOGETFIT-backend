@@ -47,7 +47,7 @@ export const assertValidVideo = (buffer, { maxBytes }) => {
 
   if (buffer.length > maxBytes) {
     const limitMb = Math.round((maxBytes / (1024 * 1024)) * 10) / 10;
-    throw badRequest(ERROR_CODES.FILE_TOO_LARGE, `Video is larger than the ${limitMb} MB limit`);
+    throw badRequest(ERROR_CODES.FILE_TOO_LARGE, `Video size must not exceed ${limitMb} MB.`);
   }
 
   const type = detectVideoType(buffer);

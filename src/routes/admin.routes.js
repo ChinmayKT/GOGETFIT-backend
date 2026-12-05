@@ -43,6 +43,8 @@ import {
 import { getCoupon, getCoupons, patchCoupon, postCoupon } from '../controllers/coupon.controller.js';
 import { getAdminFaq, getAdminFaqs, patchFaq, postFaq } from '../controllers/faq.controller.js';
 import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
+import { getAdminDashboardAnalytics } from '../controllers/dashboard.controller.js';
+import { getAdminFinanceOverviewKpis, getAdminRevenueByBusinessType, getAdminRevenueByCoach, getAdminRevenueByPackage } from '../controllers/finance.controller.js';
 import {
   deleteIntroVideo,
   deleteIntroVideoMedia,
@@ -123,6 +125,17 @@ router.use(requireAuth, requireRole(ROLE_ADMIN));
 router.use('/talks', adminTalksRoutes);
 
 router.get('/me', getAdminMe);
+
+// Dashboard: KPIs and monthly trends computed from users' app sessions and enrollments.
+router.get('/dashboard/analytics', getAdminDashboardAnalytics);
+// Finance: revenue split into Brand Ambassadors / Coaching Plans (first purchase) / Renewals (later purchases).
+// Finance Overview KPI cards (total, this month vs same days last month, payments, new enrollments, refunds, AOV).
+router.get('/finance/overview/kpis', getAdminFinanceOverviewKpis);
+router.get('/finance/revenue/business-types', getAdminRevenueByBusinessType);
+// Finance: revenue per purchased plan, ranked by money collected.
+router.get('/finance/revenue/packages', getAdminRevenueByPackage);
+// Finance: enrollments and revenue per coach of the purchase (never the client's current coach).
+router.get('/finance/revenue/coaches', getAdminRevenueByCoach);
 router.get('/users', getAdminUsers);
 // Onboard a normal user (role "user" only) - the admin entry point into the app's onboarding.
 router.post('/users', postAdminUser);

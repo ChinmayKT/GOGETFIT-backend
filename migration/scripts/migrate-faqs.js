@@ -68,7 +68,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => assertMigrationEnv())
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => Faq.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? Faq.createIndexes() : null))
     .then(() => runFaqMigration({ apply }))
     .catch((error) => {
       logger.error(`FAQ migration failed: ${error.message}`);

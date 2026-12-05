@@ -32,8 +32,9 @@ import mongoose from 'mongoose';
 import logger from '../../src/config/logger.js';
 import WorkoutPlan from '../../src/models/workout-plan.model.js';
 import { closePool } from '../config/mariadb.js';
-import { assertDevelopmentConnection, assertDevelopmentTarget } from '../config/dev-target.js';
+import { assertMigrationConnection, assertMigrationTarget } from '../config/target.js';
 import { assertMigrationEnv, migrationEnv } from '../config/migration.env.js';
+import { assertProductionWriteConfirmed, isProductionMode } from '../config/production-target.js';
 import { applyWorkoutPlans, staleReportReasons } from '../loaders/workout-plan.loader.js';
 import { SOURCES, assertSource, prepareWorkoutPlanRun } from './migrate-workout-plans.js';
 
@@ -48,13 +49,13 @@ export const parseApplyArgs = (argv) => {
   if (!fromReport) throw new Error('--from-report=<dry-run report .json> is required');
   const maxAgeHours = Number(value('max-age-hours') ?? 24);
   if (!(maxAgeHours > 0)) throw new Error('--max-age-hours must be a positive number');
-  return { source, fromReport, maxAgeHours, manifestDir: value('manifest-dir') };
+  return { source, fromReport, maxAgeHours, manifestDir: value('manifest-dir'), reuseReplay: argv.includes('--reuse-replay') };
 };
 
 /** Both development guards, in the order the CLI applies them. Throws on anything else. */
 export const assertApplyTarget = (env = process.env, connection = undefined) => {
-  assertDevelopmentTarget(env, LABEL);
-  return assertDevelopmentConnection(connection, LABEL);
+  assertMigrationTarget(env, LABEL);
+  return assertMigrationConnection(connection, LABEL);
 };
 
 export const runWorkoutPlanApply = async ({
@@ -66,6 +67,7 @@ export const runWorkoutPlanApply = async ({
   runtime,
   assertTarget = () => assertApplyTarget(),
   now = new Date(),
+  reuseReplay = false,
 }) => {
   const target = assertTarget();
   const report = JSON.parse(await fs.readFile(fromReport, 'utf8'));
@@ -76,11 +78,17 @@ export const runWorkoutPlanApply = async ({
   const accepted = new Set(report.acceptedDecisionCodes ?? []);
   const { report: current, documents, pass } = await prepareWorkoutPlanRun({
     source, accepted, runId, targetDatabase: target.database, extract, runtime,
+    // --reuse-replay: skip the per-day legacy replay; safe only because the
+    // stale check below still requires identical source, documents and target fingerprints.
+    reuseReplayFrom: reuseReplay ? report : null,
   });
   const reasons = staleReportReasons(report, current, { now, maxAgeHours });
   if (!pass) reasons.push(`the checks do not pass now (${current.result})`);
   if (reasons.length) throw new Error(`Refusing to ${LABEL}: ${reasons.join('; ')}`);
 
+  // Production mode never creates indexes implicitly (autoIndex off): this
+  // confirmed apply creates them explicitly, never dropping one, first.
+  if (isProductionMode()) await WorkoutPlan.createIndexes();
   const indexes = await WorkoutPlan.collection.indexes().catch(() => []);
   if (!indexes.some((i) => i.name === UNIQUE_INDEX)) {
     throw new Error(`Refusing to ${LABEL}: the ${UNIQUE_INDEX} index is missing (start the API once, which syncs it)`);
@@ -126,8 +134,9 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => { options = parseApplyArgs(process.argv.slice(2)); })
     .then(() => assertMigrationEnv())
+    .then(() => assertProductionWriteConfirmed())
     .then(() => assertSource(options.source))
-    .then(() => assertDevelopmentTarget(process.env, LABEL))
+    .then(() => assertMigrationTarget(process.env, LABEL))
     // Collections and indexes are never created implicitly; the index check above needs the real one.
     .then(() => mongoose.connect(process.env.MONGODB_URI, { autoCreate: false, autoIndex: false }))
     .then(() => runWorkoutPlanApply(options))

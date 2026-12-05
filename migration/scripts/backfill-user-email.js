@@ -105,7 +105,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(assertMigrationEnv)
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => User.syncIndexes())
+    .then(() => (process.argv.includes('--apply') ? User.createIndexes() : null))
     .then(() => runEmailBackfill({ apply }))
     .catch((error) => {
       logger.error(`Email backfill failed: ${error.message}`);

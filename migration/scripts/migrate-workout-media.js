@@ -27,6 +27,7 @@ import logger from '../../src/config/logger.js';
 import Workout from '../../src/models/workout.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { assertProductionMediaStorage } from '../config/production-target.js';
 import { extractWorkouts } from '../extractors/workout.extractor.js';
 import {
   DEFAULT_MEDIA_SAMPLE,
@@ -145,7 +146,7 @@ if (isEntryPoint) {
   if (unknownSlots.length > 0) throw new Error(`--slots must be one of: ${MEDIA_SLOTS.join(', ')}`);
 
   Promise.resolve()
-    .then(() => assertMigrationEnv())
+    .then(() => (assertMigrationEnv(), assertProductionMediaStorage()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
     .then(() => runWorkoutMediaMigration({ apply, workoutIds, slots, replace }))
     .catch((error) => {

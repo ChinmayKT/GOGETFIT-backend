@@ -7,6 +7,7 @@ import {
   WEEKLY_MEDIA_FIELDS,
   WEEKLY_REQUIRED_PHOTO_SLOTS,
   WEEKLY_VIDEO_SLOT,
+  WEEKLY_VIDEO_MAX_BYTES,
 } from '../constants/weekly-update-definition.js';
 import Coach from '../models/coach.model.js';
 import EnrolledClient from '../models/enrolled-client.model.js';
@@ -152,7 +153,7 @@ export const setMemberWeeklyUpdateMedia = async (userId, date, slot, buffer, { n
 
   const type =
     slot === WEEKLY_VIDEO_SLOT
-      ? assertValidVideo(buffer, { maxBytes: env.storage.maxVideoUploadBytes })
+      ? assertValidVideo(buffer, { maxBytes: WEEKLY_VIDEO_MAX_BYTES })
       : assertValidImage(buffer, { maxBytes: env.storage.maxUploadBytes });
 
   const storage = getStorage();

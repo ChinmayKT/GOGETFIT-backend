@@ -12,6 +12,7 @@ import GogetfitPlan from '../../src/models/gogetfit-plan.model.js';
 import Streak from '../../src/models/streak.model.js';
 import User from '../../src/models/user.model.js';
 import { submitDailyUpdate } from '../../src/services/daily-update.service.js';
+import { getRewards } from '../../src/services/rewards.service.js';
 import { submitFoodLog } from '../../src/services/food-log.service.js';
 import { businessDayOf } from '../../src/utils/business-date.js';
 import { clearTestDb, connectTestDb, disconnectTestDb, startTestServer } from '../helpers/test-server.js';
@@ -232,6 +233,34 @@ test('a new plan starts its own count; the coins carry on in the same document',
   const { streaks, coins } = await docs(member);
   assert.deepEqual([streaks.length, coins.length], [1, 1]);
   assert.equal(String(streaks[0].enrollmentId), String(next._id));
+});
+
+test('a plan bought or coins spent mid-plan leave the streak alone; when the plan expires the streak reads 0 and the coins stay', async () => {
+  await submitOn(member, '2026-10-01');
+  await submitOn(member, '2026-10-02');
+  // A second plan bought during the running one (not started), and 6 coins spent.
+  await enroll(member, { start: '2027-01-10', enrollDate: '2026-10-05' });
+  await EnrolledClient.updateOne({ enrollDate: new Date('2026-10-05') }, { $set: { hasStarted: false, startDate: null, endDate: null } });
+  await GoGetFitCoins.updateOne({ clientId: member._id }, { $inc: { balance: -6 } });
+
+  const during = await getRewards(member._id, noonOn('2026-12-24')); // the plan's last day
+  assert.equal(during.currentStreak, 2);
+  assert.deepEqual(during.coins, { balance: 4, totalEarned: 10 });
+
+  const after = await getRewards(member._id, noonOn('2026-12-25')); // expired
+  assert.equal(after.currentStreak, 0);
+  assert.equal(after.planDays, 84, "the plan held now (the one bought, 12 weeks)");
+  assert.deepEqual(after.coins, { balance: 4, totalEarned: 10 }, 'coins are never reset');
+  const { coins } = await docs(member);
+  assert.deepEqual([coins[0].balance, coins[0].totalEarned], [4, 10]);
+});
+
+test('a stopped plan\'s streak reads 0 too; coins stay', async () => {
+  await submitOn(member, '2026-10-01');
+  await EnrolledClient.updateOne({ _id: enrollment._id }, { $set: { stoppedAt: noonOn('2026-10-02') } });
+  const r = await getRewards(member._id, noonOn('2026-10-03'));
+  assert.equal(r.currentStreak, 0);
+  assert.deepEqual(r.coins, { balance: 5, totalEarned: 5 });
 });
 
 test('HTTP: PUT answers with the rewards; GET /users/me/rewards reads them; the body can\'t set anything; members are separate', async () => {

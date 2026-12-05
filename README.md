@@ -152,3 +152,9 @@ must decide on before those accounts can migrate.
 
 Legacy child tables are linked by `legacy.userId → users._id`. Phone number is
 the login identity and is never used as a relationship key.
+
+npm run start:prod
+
+Backend on production: npm run start:prod in the backend folder.
+Backend on staging: npm run dev in the backend folder.
+Admin portal: npm run dev in New Admin Portal.

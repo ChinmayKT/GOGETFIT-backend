@@ -22,7 +22,8 @@ import { getCouponStatus } from '../../src/utils/coupon-status.js';
 const iso = (d) => (d ? new Date(d).toISOString() : null);
 
 /** Every legacy coupon was created by this admin (confirmed by the business). */
-export const LEGACY_COUPON_CREATOR_EMAIL = 'prajwal@gogetfitonline.com';
+/** Creator admin of migrated coupons; MIGRATION_OWNER_ADMIN_EMAIL overrides for a target whose admin differs. */
+export const LEGACY_COUPON_CREATOR_EMAIL = process.env.MIGRATION_OWNER_ADMIN_EMAIL || 'prajwal@gogetfitonline.com';
 
 export class CouponCreatorError extends Error {
   constructor(message) {

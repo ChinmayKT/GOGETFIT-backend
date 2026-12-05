@@ -32,6 +32,9 @@ export const WEEKLY_MEDIA_SLOTS = Object.keys(WEEKLY_MEDIA_FIELDS);
 export const WEEKLY_REQUIRED_PHOTO_SLOTS = ['front', 'side', 'back'];
 export const WEEKLY_VIDEO_SLOT = 'video';
 
+/** A Weekly Update's progress video may be at most 30 MB (the app checks it first). */
+export const WEEKLY_VIDEO_MAX_BYTES = 30 * 1024 * 1024;
+
 export default {
   WEEKLY_MEASUREMENTS,
   WEEKLY_MEASUREMENT_KEYS,

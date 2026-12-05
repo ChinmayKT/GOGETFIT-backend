@@ -527,6 +527,99 @@ test('18b. a changed legacy row updates the same document', async () => {
   assert.equal(docs[0].payment.amount, 8999);
 });
 
+// ---- re-run protection (production migration, 2026-12-02) ----
+
+test('18e. a new enrollment is stamped createdAt/updatedAt = migratedAt', async () => {
+  await seedUser(197);
+  await seedPlan(15);
+  const now = new Date('2026-12-02T10:00:00Z');
+  await migrate([legacyRow()], { now });
+  const doc = await EnrolledClient.collection.findOne({});
+  assert.equal(doc.createdAt.getTime(), now.getTime());
+  assert.equal(doc.updatedAt.getTime(), now.getTime());
+  assert.equal(doc.migration.migratedAt.getTime(), now.getTime());
+});
+
+test('18f. a re-run never un-starts a plan the coach started in the app', async () => {
+  await seedUser(197);
+  await seedPlan(15);
+  const notStarted = legacyRow({ start_flg: '0', start_date: null, end_date: null });
+  await migrate([notStarted], { now: new Date('2026-12-02T10:00:00Z') });
+  // The coach presses Start in the app.
+  await EnrolledClient.collection.updateOne({}, {
+    $set: {
+      hasStarted: true,
+      startedAt: new Date('2026-12-03T09:00:00Z'),
+      startDate: new Date('2026-12-03T18:30:00Z'),
+      endDate: new Date('2027-02-24T18:30:00Z'),
+      updatedAt: new Date('2026-12-03T09:00:00Z'),
+    },
+  });
+
+  const summary = await migrate([notStarted], { now: new Date('2026-12-04T10:00:00Z') });
+  const doc = await EnrolledClient.collection.findOne({});
+
+  assert.equal(summary.updated, 0);
+  assert.equal(summary.conflicts.changedSinceMigration.length, 1);
+  assert.match(summary.conflicts.changedSinceMigration[0].reason, /started in the app/);
+  assert.equal(doc.hasStarted, true, 'the coach Start survives the re-run');
+  assert.ok(doc.startDate, 'dates are not cleared');
+});
+
+test('18g. an app edit after migration is reported, not overwritten', async () => {
+  await seedUser(197);
+  await seedPlan(15);
+  await migrate([legacyRow()], { now: new Date('2026-12-02T10:00:00Z') });
+  await EnrolledClient.collection.updateOne({}, { $set: { updatedAt: new Date('2026-12-02T12:00:00Z') } });
+
+  const summary = await migrate([legacyRow({ p_amount: 8999, amount: '8999' })], { now: new Date('2026-12-05T10:00:00Z') });
+  const doc = await EnrolledClient.collection.findOne({});
+
+  assert.equal(summary.updated, 0);
+  assert.equal(summary.conflicts.changedSinceMigration.length, 1);
+  assert.equal(doc.payment.amount, 4999, 'newer data is not replaced by the stale legacy value');
+});
+
+test('18h. a legacy row that would un-start a started plan is refused even without app traces', async () => {
+  await seedUser(197);
+  await seedPlan(15);
+  await migrate([legacyRow()], { now: new Date('2026-12-02T10:00:00Z') });
+
+  const summary = await migrate([legacyRow({ start_flg: '0', start_date: null, end_date: null })], { now: new Date('2026-12-05T10:00:00Z') });
+  const doc = await EnrolledClient.collection.findOne({});
+
+  assert.equal(summary.updated, 0);
+  assert.match(summary.conflicts.changedSinceMigration[0].reason, /un-start/);
+  assert.equal(doc.hasStarted, true);
+});
+
+test('18i. a not-started enrollment keeps its not-started state and null dates', async () => {
+  await seedUser(197);
+  await seedPlan(15);
+  await migrate([legacyRow({ start_flg: '0', start_date: null, end_date: null })]);
+  const doc = await EnrolledClient.collection.findOne({});
+  assert.equal(doc.hasStarted, false);
+  assert.equal(doc.startDate, null);
+  assert.equal(doc.endDate, null);
+});
+
+test('18j. the Challenge package is migrated and linked like any plan', async () => {
+  await seedUser(197);
+  const challenge = await GogetfitPlan.create({
+    name: '12 WEEKS GOGETFIT PLAN (CHALLENGE)',
+    planType: 'Challenge',
+    coachLevel: 'LEVEL 1',
+    durationWeeks: 12,
+    personsAllowed: 1,
+    pricing: { basePrice: 4999, reward: 500 },
+    legacy: { source: 'gogetfit', packageId: 22 },
+  });
+  const summary = await migrate([legacyRow({ package_id: 22 })]);
+  const doc = await EnrolledClient.collection.findOne({});
+  assert.equal(summary.created, 1);
+  assert.equal(String(doc.planId), String(challenge._id));
+});
+
 test('18c. one member can hold several enrollments', async () => {
   const user = await seedUser(197);
   await seedPlan(15);

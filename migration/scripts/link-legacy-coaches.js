@@ -28,6 +28,8 @@ import GogetfitPlan from '../../src/models/gogetfit-plan.model.js';
 import User from '../../src/models/user.model.js';
 import { buildCoachDirectory, normalizeEmail, normalizeName, resolveLegacyCoach } from '../mappings/legacy-coach.mapping.js';
 import { writeReport } from '../reports/migration-report.js';
+import { assertMigrationEnv } from '../config/migration.env.js';
+import { assertProductionConnection, describeTargets, isProductionMode } from '../config/production-target.js';
 
 const day = (d) => (d instanceof Date ? d.toISOString().slice(0, 10) : null);
 
@@ -195,14 +197,17 @@ const isEntryPoint = process.argv[1] && process.argv[1].endsWith('link-legacy-co
 if (isEntryPoint) {
   const args = process.argv.slice(2);
   const apply = args.includes('--apply');
-  const unknown = args.filter((a) => !['--apply', '--dry-run'].includes(a));
+  const unknown = args.filter((a) => !['--apply', '--dry-run'].includes(a) && !a.startsWith('--confirm-production='));
   if (unknown.length || (apply && args.includes('--dry-run'))) {
     logger.error('Usage: npm run migrate:link-coaches [-- --dry-run | -- --apply]');
     process.exit(1);
   }
   const runId = `link-coaches-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
   Promise.resolve()
+    .then(() => assertMigrationEnv({ requireMysql: false }))
+    .then(() => logger.info(describeTargets()))
     .then(() => mongoose.connect(env.mongoUri))
+    .then(() => (isProductionMode() ? assertProductionConnection() : null))
     .then(async () => {
       const meta = { apply, database: mongoose.connection.db.databaseName, nodeEnv: env.nodeEnv };
       const plan = await planCoachLinks();

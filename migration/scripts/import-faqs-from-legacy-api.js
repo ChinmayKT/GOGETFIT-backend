@@ -20,7 +20,8 @@ import mongoose from 'mongoose';
 
 import logger from '../../src/config/logger.js';
 import Faq from '../../src/models/faq.model.js';
-import { migrationEnv } from '../config/migration.env.js';
+import { assertMigrationEnv, migrationEnv } from '../config/migration.env.js';
+import { isProductionMode } from '../config/production-target.js';
 import { loadFaqs } from '../loaders/faq.loader.js';
 import { writeReport } from '../reports/migration-report.js';
 
@@ -68,9 +69,15 @@ const run = async ({ apply, file }) => {
 const apply = process.argv.includes('--apply');
 const fileAt = process.argv.indexOf('--file');
 const file = fileAt > -1 ? process.argv[fileAt + 1] : null;
-mongoose
-  .connect(process.env.MONGODB_URI)
-  .then(() => Faq.syncIndexes())
+Promise.resolve()
+  .then(() => {
+    if (isProductionMode()) {
+      throw new Error('Refusing: production FAQs are migrated from m_faq (migrate-faqs.js), not the legacy API; this script also syncs indexes before its dry run');
+    }
+    assertMigrationEnv({ requireMysql: false });
+  })
+  .then(() => mongoose.connect(process.env.MONGODB_URI))
+  .then(() => (process.argv.includes('--apply') ? Faq.createIndexes() : null))
   .then(() => run({ apply, file }))
   .catch((error) => {
     logger.error(`FAQ import failed: ${error.message}`);
