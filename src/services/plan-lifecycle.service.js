@@ -78,6 +78,12 @@ export const planAccessOf = async (userId, now = new Date()) => {
  *   completed / stopped - the latest enrollment's end, when nothing above
  *   none        - no enrollment at all
  *
+ * hasUpcomingPlan: a next plan is already waiting - one bought and not yet
+ * started (awaitingStart), or, during an active plan, one dated to begin
+ * after that plan's last day (an admin enrollment dated ahead). The app's
+ * plan-ending reminder stays quiet while it is true. A scheduled row that
+ * does not begin after the active plan's last day never counts.
+ *
  * refreshAt: the instant (ISO) the answer may change by the calendar alone -
  * the day after the current plan's last day (end inclusive), or a scheduled
  * plan's first day when only that unlocks it; null when no date is pending.
@@ -94,6 +100,10 @@ export const planStatusOf = async (userId, now = new Date()) => {
   ]);
   const lifecycles = docs.map((d) => enrollmentLifecycle(d, now));
   const awaitingStart = lifecycles.includes('not_started');
+  const activeEnd = access.status === 'active' ? access.planEndDate : null;
+  const hasUpcomingPlan =
+    awaitingStart ||
+    (activeEnd !== null && docs.some((d, i) => lifecycles[i] === 'scheduled' && businessDayOf(d.startDate) > activeEnd));
   let lifecycle = 'none';
   if (access.status !== 'none') lifecycle = access.status;
   else if (awaitingStart) lifecycle = 'not_started';
@@ -111,6 +121,7 @@ export const planStatusOf = async (userId, now = new Date()) => {
     lifecycle,
     hasEnrollment: docs.length > 0,
     awaitingStart,
+    hasUpcomingPlan,
     serverToday: businessDayOf(now),
     timezone: env.businessTimezone,
     refreshAt,

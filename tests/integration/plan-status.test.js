@@ -212,6 +212,67 @@ test('renewal: completed plan plus a new purchase is not_started, the old record
   assert.deepEqual(await EnrolledClient.findById(old._id).lean(), before);
 });
 
+// The plan-ending reminder (app): quiet while a next plan already waits.
+// Active plan 2026-11-01 .. 2026-11-28; today 2026-11-24, its last week.
+const lastWeek = ist('2026-11-24T10:00:00');
+const activePlan = (user) => startedPlan(user, ist('2026-10-31T15:00:00'), 4);
+
+test('active plan, nothing next: hasUpcomingPlan false (the reminder is due)', async () => {
+  await activePlan(member);
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.lifecycle, 'active');
+  assert.equal(s.awaitingStart, false);
+  assert.equal(s.hasUpcomingPlan, false);
+});
+
+test('active plan plus a bought renewal: still active, awaitingStart and hasUpcomingPlan', async () => {
+  const current = await activePlan(member);
+  await enroll(member, { enrollDate: ist('2026-11-23T12:00:00') });
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.lifecycle, 'active');
+  assert.equal(s.planActive, true);
+  assert.equal(s.activeEnrollmentId, String(current._id));
+  assert.equal(s.planEndDate, '2026-11-28');
+  assert.equal(s.awaitingStart, true);
+  assert.equal(s.hasUpcomingPlan, true);
+});
+
+test('active plan plus an admin enrollment dated after its last day: hasUpcomingPlan, awaitingStart untouched', async () => {
+  const current = await activePlan(member);
+  await enroll(member, { hasStarted: true, startDate: day('2026-11-29'), endDate: day('2026-12-26') });
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.lifecycle, 'active');
+  assert.equal(s.activeEnrollmentId, String(current._id));
+  assert.equal(s.planEndDate, '2026-11-28');
+  assert.equal(s.awaitingStart, false);
+  assert.equal(s.hasUpcomingPlan, true);
+});
+
+test('a deleted next plan (bought or dated ahead) never counts as upcoming', async () => {
+  await activePlan(member);
+  await enroll(member, { isDeleted: true });
+  await enroll(member, { hasStarted: true, startDate: day('2026-11-29'), endDate: day('2026-12-26'), isDeleted: true });
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.awaitingStart, false);
+  assert.equal(s.hasUpcomingPlan, false);
+});
+
+test('a scheduled row starting on or before the active plan\'s last day is not a next plan', async () => {
+  await activePlan(member);
+  // Legacy overlap (the admin guard refuses these today).
+  await enroll(member, { hasStarted: true, startDate: day('2026-11-28'), endDate: day('2026-12-25') });
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.lifecycle, 'active');
+  assert.equal(s.hasUpcomingPlan, false);
+});
+
+test("another member's next plan never counts", async () => {
+  await activePlan(member);
+  await enroll(other);
+  const s = await planStatusOf(member._id, lastWeek);
+  assert.equal(s.hasUpcomingPlan, false);
+});
+
 test('a deleted enrollment is ignored', async () => {
   const today = businessDayOf(new Date());
   await enroll(member, {
