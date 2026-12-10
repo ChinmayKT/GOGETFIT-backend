@@ -2,6 +2,7 @@ import { hasAnyRole } from '../constants/roles.js';
 import { ERROR_CODES, forbidden, unauthorized } from '../utils/errors.js';
 import { assertSessionActive, authenticateToken } from '../services/auth-session.service.js';
 import { findById } from '../services/user.service.js';
+import { noteAuthFailed, noteAuthenticated } from '../logging/index.js';
 
 export const requireAuth = async (req, res, next) => {
   try {
@@ -32,8 +33,10 @@ export const requireAuth = async (req, res, next) => {
     req.user = user;
     // This request's session, for logout (only this device's).
     req.auth = { ...auth, token };
+    noteAuthenticated(req);
     next();
   } catch (error) {
+    noteAuthFailed(req, error);
     next(error);
   }
 };

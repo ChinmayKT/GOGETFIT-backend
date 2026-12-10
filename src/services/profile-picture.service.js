@@ -3,6 +3,7 @@ import logger from '../config/logger.js';
 import User, { isProfileComplete } from '../models/user.model.js';
 import { assertValidImage } from '../utils/image.js';
 import { PROFILE_PICTURE_FOLDER, getStorage } from './storage/index.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Replaces the authenticated user's avatar.
@@ -11,7 +12,7 @@ import { PROFILE_PICTURE_FOLDER, getStorage } from './storage/index.js';
  * one is deleted, so a failure anywhere never leaves the profile pointing at a
  * file that no longer exists.
  */
-export const setProfilePicture = async (user, buffer) => {
+const setProfilePictureImpl = async (user, buffer) => {
   const type = assertValidImage(buffer, { maxBytes: env.storage.maxUploadBytes });
   const storage = getStorage();
 
@@ -46,7 +47,7 @@ export const setProfilePicture = async (user, buffer) => {
 };
 
 /** Clears the avatar, then removes the stored file. */
-export const removeProfilePicture = async (user) => {
+const removeProfilePictureImpl = async (user) => {
   const previous = user.profile?.profilePicture ?? null;
 
   user.profile.profilePicture = null;
@@ -62,3 +63,7 @@ export const removeProfilePicture = async (user) => {
 
   return null;
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const setProfilePicture = traced('profilePicture.setProfilePicture', setProfilePictureImpl, { event: 'PROFILE_PICTURE_UPLOAD', describe: (user, buffer) => ({ userId: String(user?._id ?? ''), bytes: buffer?.length ?? 0 }) });
+export const removeProfilePicture = traced('profilePicture.removeProfilePicture', removeProfilePictureImpl, { event: 'PROFILE_PICTURE_REMOVE', describe: (user) => ({ userId: String(user?._id ?? '') }) });

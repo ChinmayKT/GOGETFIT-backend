@@ -60,7 +60,9 @@
     "jsonwebtoken": "^9.0.3",
     "libphonenumber-js": "^1.13.17",
     "mongoose": "^9.10.1",
-    "mysql2": "^3.24.4"
+    "mysql2": "^3.24.4",
+    "winston": "^3.19.0",
+    "winston-daily-rotate-file": "^5.0.0"
   },
   "engines": {
     "node": ">=20"

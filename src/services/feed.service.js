@@ -19,6 +19,7 @@ import { assertValidImage } from '../utils/image.js';
 import { assertValidVideo } from '../utils/video.js';
 import { ERROR_CODES, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
 import { postMediaExists, removePostMedia, savePostMedia } from './feed-media-storage.service.js';
+import { runJob, traced } from '../logging/index.js';
 
 /**
  * The Feed: one post system for every author. Coaches publish today; members
@@ -338,7 +339,7 @@ export const cleanupAbandonedDrafts = async ({ authorUserId = null, now = new Da
  * per expected file. A retry with the same `clientRequestId` returns the same
  * draft rather than a second one.
  */
-export const createDraft = async (user, body = {}) => {
+const createDraftImpl = async (user, body = {}) => {
   const author = await publisherOf(user);
   const type = postType(body.type);
   // The description is the post's only text. A `title` from an older app is
@@ -361,9 +362,11 @@ export const createDraft = async (user, body = {}) => {
   }
 
   // Housekeeping: this author's abandoned drafts go before a new one starts.
-  await cleanupAbandonedDrafts({ authorUserId: user._id }).catch((error) =>
-    logger.warn(`Could not clean up abandoned feed drafts: ${error.message}`),
-  );
+  // Awaited as before; runJob never rejects, so a failure (logged with its
+  // stack) still never blocks the new draft.
+  await runJob('FEED_DRAFT_CLEANUP', async () => ({ processed: await cleanupAbandonedDrafts({ authorUserId: user._id }) }), {
+    ids: { authorUserId: String(user._id) },
+  });
 
   const kind = body.mediaType === 'video' ? 'video' : 'image';
   try {
@@ -400,7 +403,7 @@ const ownPost = async (user, postId) => {
  * file into one slot of a draft. The bytes decide the type, never the header.
  * Uploading again replaces the slot (a retry); a published post is refused.
  */
-export const uploadPostMedia = async (user, postId, index, buffer, { slot = 'media', width, height, durationMs } = {}) => {
+const uploadPostMediaImpl = async (user, postId, index, buffer, { slot = 'media', width, height, durationMs } = {}) => {
   const post = await ownPost(user, postId);
   const thumbnail = slot === 'thumbnail';
   // A published post's media is fixed - except a video's cover, which its
@@ -469,7 +472,7 @@ export const uploadPostMedia = async (user, postId, index, buffer, { slot = 'med
  * thumbnail that was uploaded must still be there. Publishing twice returns
  * the same post: a retried tap never makes a second one.
  */
-export const publishPost = async (user, postId) => {
+const publishPostImpl = async (user, postId) => {
   const post = await ownPost(user, postId);
   if (post.status === 'published') return (await present([post], user._id, { requireActiveAuthor: false }))[0];
 
@@ -497,7 +500,7 @@ export const publishPost = async (user, postId) => {
  * once published. A `title` from an older app is accepted and ignored, so an
  * existing title is never changed or cleared.
  */
-export const editPost = async (user, postId, body = {}) => {
+const editPostImpl = async (user, postId, body = {}) => {
   const other = Object.keys(body).filter((key) => key !== 'title' && key !== 'text');
   if (other.length) throw invalid(`Only the text can be edited (not ${other.join(', ')})`);
   if (body.text === undefined) throw invalid('Send the text to change');
@@ -517,7 +520,7 @@ export const editPost = async (user, postId, body = {}) => {
  * files stay: removing them is a separate, deliberate clean-up. Deleting again
  * succeeds quietly.
  */
-export const deletePost = async (user, postId) => {
+const deletePostImpl = async (user, postId) => {
   const id = objectId(postId);
   const doc = await Post.findOneAndUpdate(
     { _id: id, authorUserId: user._id, status: { $in: ['uploading', 'published'] } },
@@ -759,6 +762,13 @@ export const listSavedPosts = async (user, { limit, cursor } = {}) => {
     nextCursor: saves.length > size ? encodeCursor(last.createdAt, last._id) : null,
   };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createDraft = traced('feed.createDraft', createDraftImpl, { event: 'FEED_DRAFT_CREATE', describe: (user) => ({ authorUserId: String(user?._id ?? '') }) });
+export const uploadPostMedia = traced('feed.uploadPostMedia', uploadPostMediaImpl, { event: 'FEED_MEDIA_UPLOAD', describe: (user, postId, index, buffer) => ({ postId: String(postId), index, bytes: buffer?.length ?? 0 }) });
+export const publishPost = traced('feed.publishPost', publishPostImpl, { event: 'FEED_PUBLISH', describe: (user, postId) => ({ postId: String(postId) }) });
+export const editPost = traced('feed.editPost', editPostImpl, { event: 'FEED_EDIT', describe: (user, postId) => ({ postId: String(postId) }) });
+export const deletePost = traced('feed.deletePost', deletePostImpl, { event: 'FEED_DELETE', describe: (user, postId) => ({ postId: String(postId) }) });
 
 export default {
   createDraft,

@@ -10,6 +10,7 @@ import { AppError, ERROR_CODES, conflict, notFound } from '../utils/errors.js';
 import { assertValidImage } from '../utils/image.js';
 import { canonicalYouTubeUrl, fetchYouTubeOEmbed, parseYouTubeVideoId } from '../utils/youtube.js';
 import { getStorage, talkMediaFolder } from './storage/index.js';
+import { traced } from '../logging/index.js';
 
 /**
  * TALKS: YouTube videos curated by admins. A talk is a YouTube link plus card
@@ -202,7 +203,7 @@ const assertPublishable = (talk) => {
  * talk is still saved, marked metadata `pending` / `unavailable`, and can be
  * completed by hand. One talk per YouTube video (409 with the existing id).
  */
-export const createTalk = async (input, adminId) => {
+const createTalkImpl = async (input, adminId) => {
   const youtubeVideoId = parseYouTubeVideoId(input.youtubeUrl);
   if (!youtubeVideoId) throw invalidUrl();
   const existing = await TalkVideo.findOne({ youtubeVideoId }, { title: 1, status: 1 }).lean();
@@ -371,7 +372,7 @@ export const talksStats = async () => {
  * ago (or never) - the job behind `node scripts/talks-youtube.js refresh`.
  * Members' reads never call YouTube.
  */
-export const refreshStaleTalkMetadata = async ({ olderThanDays = METADATA_REFRESH_DAYS, adminId = null } = {}) => {
+const refreshStaleTalkMetadataImpl = async ({ olderThanDays = METADATA_REFRESH_DAYS, adminId = null } = {}) => {
   const cutoff = new Date(now().getTime() - olderThanDays * 86_400_000);
   const due = await TalkVideo.find(
     { status: { $ne: 'archived' }, $or: [{ metadataFetchedAt: null }, { metadataFetchedAt: { $lt: cutoff } }] },
@@ -532,3 +533,7 @@ export const recordTalkEvent = async (user, id, { kind }) => {
   if (counted) await TalkVideo.updateOne({ _id: talk._id }, { $inc: { [EVENT_COUNTER[kind]]: 1 } });
   return { id: String(talk._id), kind, counted };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createTalk = traced('talks.createTalk', createTalkImpl, { event: 'TALK_CREATE' });
+export const refreshStaleTalkMetadata = traced('talks.refreshStaleTalkMetadata', refreshStaleTalkMetadataImpl, { event: 'TALKS_METADATA_REFRESH' });

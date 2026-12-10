@@ -7,6 +7,7 @@ import { now } from '../utils/clock.js';
 import { couponActiveExpr, couponStatusFilter, getCouponStatus } from '../utils/coupon-status.js';
 import { ERROR_CODES, conflict } from '../utils/errors.js';
 import { assertDateOrder } from '../validators/coupon.validator.js';
+import { traced } from '../logging/index.js';
 
 export const MAX_PAGE_SIZE = 100;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -126,7 +127,7 @@ const mapDuplicate = (error, code) => {
 /** Ambassador codes live in their own collection but share the code space checkout reads. */
 const isAmbassadorCode = (code) => BrandAmbassadorCoupon.exists({ couponCode: code });
 
-export const createCoupon = async (input, adminId) => {
+const createCouponImpl = async (input, adminId) => {
   if ((await Coupon.exists({ code: input.code })) || (await isAmbassadorCode(input.code))) throw codeTaken(input.code);
   try {
     const created = await Coupon.create({
@@ -141,7 +142,7 @@ export const createCoupon = async (input, adminId) => {
 };
 
 /** Only supplied fields change; createdBy never does. */
-export const updateCoupon = async (id, patch, adminId) => {
+const updateCouponImpl = async (id, patch, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
   const current = await Coupon.findById(id).lean();
   if (!current) return null;
@@ -172,3 +173,7 @@ export const updateCoupon = async (id, patch, adminId) => {
     return mapDuplicate(error, patch.code ?? current.code);
   }
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createCoupon = traced('coupon.createCoupon', createCouponImpl, { event: 'COUPON_CREATE', describe: (input, adminId) => ({ code: input?.code ?? null, adminId: String(adminId ?? '') }) });
+export const updateCoupon = traced('coupon.updateCoupon', updateCouponImpl, { event: 'COUPON_UPDATE', describe: (id, patch, adminId) => ({ couponId: String(id), fields: Object.keys(patch ?? {}), adminId: String(adminId ?? '') }) });

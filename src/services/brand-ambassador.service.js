@@ -15,6 +15,7 @@ import User from '../models/user.model.js';
 import { businessDayOf } from '../utils/business-date.js';
 import { now as clockNow } from '../utils/clock.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Brand Ambassador programme: registration and coupon generation, the
@@ -117,7 +118,7 @@ export const getMyAmbassador = async (userId) => {
  * ambassador gets their existing profile back, and two concurrent requests
  * resolve to one record through the unique userId index.
  */
-export const registerAmbassador = async (userId) => {
+const registerAmbassadorImpl = async (userId) => {
   const existing = await getMyAmbassador(userId);
   if (existing) return { ambassador: existing, created: false };
 
@@ -211,7 +212,7 @@ const roundRupees = (value) => Math.round(value);
  *   request, a duplicate webhook) finds the existing record and changes
  *   nothing, beyond promoting pending -> successful once payment succeeds.
  */
-export const recordReferralForEnrollment = async (enrollmentId, { session = null, at = clockNow() } = {}) => {
+const recordReferralForEnrollmentImpl = async (enrollmentId, { session = null, at = clockNow() } = {}) => {
   const order = await withSession(EnrolledClient.findById(enrollmentId), session).lean();
   if (!order?.ambassadorCouponId || order.isDeleted) return null;
 
@@ -488,7 +489,7 @@ export const getAmbassadorDetail = async (id) => {
 };
 
 /** Activate / deactivate. Never deletes; the change and its admin are audited. */
-export const setAmbassadorStatus = async (id, { status, reason = null }, adminId) => {
+const setAmbassadorStatusImpl = async (id, { status, reason = null }, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
   const current = await BrandAmbassadorCoupon.findById(id).lean();
   if (!current) return null;
@@ -704,7 +705,7 @@ export const listAmbassadorPayouts = async (ambassadorId) => {
  * referrals created after this use it: every existing ledger line keeps the
  * rate it was calculated with.
  */
-export const setAmbassadorCommission = async (id, { commissionPercent, reason = null }, adminId) => {
+const setAmbassadorCommissionImpl = async (id, { commissionPercent, reason = null }, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
   const { commissionMinPercent: min, commissionMaxPercent: max } = env.ambassador;
   if (!Number.isInteger(commissionPercent) || commissionPercent < min || commissionPercent > max) {
@@ -754,7 +755,7 @@ export const setAmbassadorCommission = async (id, { commissionPercent, reason = 
  * 'paid' settles the month's commission lines; 'processing' only notes that a
  * transfer is under way. Recording again updates the same month's record.
  */
-export const recordPayout = async (ambassadorId, { period, amount, paidAt, reference, status }, adminId) => {
+const recordPayoutImpl = async (ambassadorId, { period, amount, paidAt, reference, status }, adminId) => {
   if (!mongoose.isValidObjectId(ambassadorId)) return null;
   const ambassador = await BrandAmbassadorCoupon.findById(ambassadorId).lean();
   if (!ambassador) return null;
@@ -831,3 +832,10 @@ export const listAmbassadorActivity = async (ambassadorId) => {
     actor: r.actorRole === 'system' ? 'System' : (r.actor?.profile?.name ?? (r.actorRole === 'admin' ? 'Admin' : 'Member')),
   }));
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const registerAmbassador = traced('brandAmbassador.registerAmbassador', registerAmbassadorImpl, { event: 'AMBASSADOR_REGISTER', describe: (userId) => ({ userId: String(userId) }) });
+export const recordReferralForEnrollment = traced('brandAmbassador.recordReferralForEnrollment', recordReferralForEnrollmentImpl, { event: 'AMBASSADOR_REFERRAL_RECORD', describe: (enrollmentId) => ({ enrollmentId: String(enrollmentId) }) });
+export const setAmbassadorStatus = traced('brandAmbassador.setAmbassadorStatus', setAmbassadorStatusImpl, { event: 'AMBASSADOR_STATUS_CHANGE', describe: (id, input, adminId) => ({ ambassadorId: String(id), status: input?.status, adminId: String(adminId ?? '') }) });
+export const setAmbassadorCommission = traced('brandAmbassador.setAmbassadorCommission', setAmbassadorCommissionImpl, { event: 'AMBASSADOR_COMMISSION_CHANGE', describe: (id, input, adminId) => ({ ambassadorId: String(id), commissionPercent: input?.commissionPercent, adminId: String(adminId ?? '') }) });
+export const recordPayout = traced('brandAmbassador.recordPayout', recordPayoutImpl, { event: 'AMBASSADOR_PAYOUT', describe: (ambassadorId, input, adminId) => ({ ambassadorId: String(ambassadorId), period: input?.period, amount: input?.amount, status: input?.status, adminId: String(adminId ?? '') }) });

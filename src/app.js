@@ -1,5 +1,8 @@
 import path from 'node:path';
 
+// First: the MongoDB logging plugin must be registered before any model compiles.
+import './logging/register.js';
+
 import compression from 'compression';
 import express from 'express';
 import mongoose from 'mongoose';
@@ -8,9 +11,14 @@ import env from './config/env.js';
 import apiRoutes from './routes/index.js';
 import { errorHandler, notFoundHandler } from './middleware/error.middleware.js';
 import { createCorsMiddleware, resolveAllowedOrigins } from './middleware/cors.middleware.js';
+import { instrumentRouter, requestContext, requestLogger } from './logging/index.js';
 
 const app = express();
 app.set('trust proxy', env.trustProxy);
+
+// Request id, timing and response capture for every request (first, so even
+// CORS refusals and body-parser errors are logged with their request).
+app.use(requestContext);
 
 // Gzip for responses over 1 KB whose type compresses (JSON, text). Images and
 // video are already compressed and pass through untouched.
@@ -21,6 +29,8 @@ app.use(
 );
 app.use(compression());
 app.use(express.json());
+// API_REQUEST with the parsed payload (or, with a token, once requireAuth has verified it).
+app.use(requestLogger);
 
 app.get('/health', (req, res) => {
   res.status(200).json({
@@ -42,7 +52,9 @@ app.use(
   }),
 );
 
-app.use('/api', apiRoutes);
+// Every API middleware and controller logs its execution (and re-enters the
+// request's logging context).
+app.use('/api', instrumentRouter(apiRoutes));
 
 app.use(notFoundHandler);
 app.use(errorHandler);

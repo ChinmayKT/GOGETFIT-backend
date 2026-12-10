@@ -1,3 +1,4 @@
+import { tracedExternal } from '../logging/instrument.js';
 /**
  * YouTube links and metadata for TALKS - no API key.
  *
@@ -56,7 +57,7 @@ export const setOEmbedFetch = (impl) => {
  *   { status: 'failed', error }       - network, timeout or an unexpected answer (try again later)
  * Never throws.
  */
-export const fetchYouTubeOEmbed = async (videoId) => {
+const fetchYouTubeOEmbedImpl = async (videoId) => {
   const target = `${OEMBED_ENDPOINT}?url=${encodeURIComponent(canonicalYouTubeUrl(videoId))}&format=json`;
   try {
     const res = await fetchImpl(target, { signal: AbortSignal.timeout(OEMBED_TIMEOUT_MS), headers: { Accept: 'application/json' } });
@@ -84,3 +85,10 @@ export const fetchYouTubeOEmbed = async (videoId) => {
     return { status: 'failed', error: `Could not reach YouTube oEmbed: ${error.message}` };
   }
 };
+
+// Execution logging: every oEmbed call to YouTube (an external service) with
+// its outcome and duration; a non-'complete' answer is a WARN.
+export const fetchYouTubeOEmbed = tracedExternal('youtube.fetchOEmbed', fetchYouTubeOEmbedImpl, {
+  describe: (videoId) => ({ provider: 'youtube-oembed', videoId }),
+  result: (r) => ({ status: r?.status, error: r?.error, ...(r?.status === 'complete' ? {} : { level: 'warn' }) }),
+});

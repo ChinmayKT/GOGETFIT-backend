@@ -1,7 +1,7 @@
 import mongoose from 'mongoose';
 
 import env from '../config/env.js';
-import logger from '../config/logger.js';
+import { logApiError } from '../logging/index.js';
 import { AppError, ERROR_CODES } from '../utils/errors.js';
 import { PhoneNormalizationError } from '../utils/phone.js';
 
@@ -60,11 +60,8 @@ const translate = (error) => {
 export const errorHandler = (error, req, res, next) => {
   const { statusCode, code, message, details } = translate(error);
 
-  if (statusCode >= 500) {
-    logger.error(`${req.method} ${req.originalUrl} failed`, error);
-  } else {
-    logger.warn(`${req.method} ${req.originalUrl} -> ${statusCode} ${code}`);
-  }
+  // The original error (stack, cause, DB context), payload, member and timing.
+  logApiError(req, error, { statusCode, code });
 
   if (statusCode === 429 && details?.retryAfterSeconds) {
     res.set('Retry-After', String(details.retryAfterSeconds));

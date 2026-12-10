@@ -19,6 +19,7 @@ import { hiddenEnrollmentIdsOn } from './plan-lifecycle.service.js';
 import { businessDayOf, isCalendarDay, startOfBusinessDay } from '../utils/business-date.js';
 import { ERROR_CODES, badRequest, notFound } from '../utils/errors.js';
 import { parseReps, parseSets } from '../utils/workout-prescription.js';
+import { traced } from '../logging/index.js';
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
@@ -247,7 +248,7 @@ export const validateCreateWorkoutPlan = (body) => {
  * the newest - is what the client sees. Every exercise must be an active
  * library workout; its name is kept as a snapshot.
  */
-export const createWorkoutPlanForCoach = async (coachUserId, enrollmentId, input, { now = new Date() } = {}) => {
+const createWorkoutPlanForCoachImpl = async (coachUserId, enrollmentId, input, { now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
   const coach = await coachOfUser(coachUserId);
 
@@ -377,6 +378,9 @@ export const getWorkoutPlanLibraryItemForCoach = async (coachUserId, planId) => 
     },
   };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createWorkoutPlanForCoach = traced('workoutPlan.createWorkoutPlanForCoach', createWorkoutPlanForCoachImpl, { event: 'WORKOUT_PLAN_CREATE', describe: (coachUserId, enrollmentId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId) }) });
 
 export default {
   getWorkoutPlanForDay,

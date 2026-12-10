@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-import logger from './logger.js';
+import { log, watchMongoConnection } from '../logging/index.js';
 
 export const connectDatabase = async () => {
   const uri = process.env.MONGODB_URI;
@@ -9,26 +9,25 @@ export const connectDatabase = async () => {
     throw new Error('MONGODB_URI is not defined. Set it in your .env file.');
   }
 
-  // Connection loss after a successful start must not be silent.
-  mongoose.connection.on('error', (error) => {
-    logger.error('MongoDB connection error', error.message);
-  });
-  mongoose.connection.on('disconnected', () => {
-    logger.warn('MongoDB disconnected');
-  });
-  mongoose.connection.on('reconnected', () => {
-    logger.info('MongoDB reconnected');
-  });
+  // Connection loss after a successful start must not be silent: connected,
+  // disconnected, reconnected, errors and pool checkout failures are logged.
+  watchMongoConnection();
 
-  await mongoose.connect(uri);
-  logger.info('MongoDB connected successfully');
+  try {
+    await mongoose.connect(uri);
+  } catch (error) {
+    log('fatal', 'DB_CONNECTION_FAILED', { error: error });
+    throw error;
+  }
+  // The driver client exists now: watch its pool events too.
+  watchMongoConnection();
 
   return mongoose.connection;
 };
 
 export const disconnectDatabase = async () => {
   await mongoose.connection.close();
-  logger.info('MongoDB connection closed');
+  log('info', 'DB_CONNECTION_CLOSED', {});
 };
 
 export default connectDatabase;

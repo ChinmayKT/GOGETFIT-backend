@@ -6,6 +6,7 @@ import EnrolledClient, { currentEnrollmentOf, enrollmentLifecycle, enrollmentSta
 import GoGetFitCoins from '../models/gogetfit-coins.model.js';
 import Streak from '../models/streak.model.js';
 import { businessDayOf } from '../utils/business-date.js';
+import { traced } from '../logging/index.js';
 
 /**
  * GoGetFit Streak and Coins, earned by Daily Updates: each distinct plan day
@@ -104,7 +105,7 @@ export const getRewards = async (userId, now = new Date()) => {
  * before, and the plan's count is not full. Returns the Streak and Coins as
  * they now stand, and whether this call rewarded.
  */
-export const rewardDailyUpdate = async ({ userId, dailyUpdateId, date, now = new Date() }) => {
+const rewardDailyUpdateImpl = async ({ userId, dailyUpdateId, date, now = new Date() }) => {
   const plan = await planOf(userId, now);
   // Days of the active plan only.
   const inPlan = plan && date >= plan.planStartDate && date <= plan.planEndDate;
@@ -170,5 +171,8 @@ export const rewardDailyUpdateSafely = async (args) => {
     return null;
   }
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const rewardDailyUpdate = traced('rewards.rewardDailyUpdate', rewardDailyUpdateImpl, { event: 'REWARD_DAILY_UPDATE', describe: (args) => ({ userId: String(args?.userId ?? ''), dailyUpdateId: String(args?.dailyUpdateId ?? ''), date: args?.date }) });
 
 export default { getRewards, rewardDailyUpdate, rewardDailyUpdateSafely };

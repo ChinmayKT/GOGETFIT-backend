@@ -12,6 +12,7 @@ import { clientOfCoachEnrollment, contributed, effectiveTargetsOf } from './diet
 import { toFoodRow } from './food.service.js';
 import { hiddenEnrollmentIdsOn, planAccessOf, planNotActive, requireActivePlan } from './plan-lifecycle.service.js';
 import { foodLogMealImageFolder, getStorage } from './storage/index.js';
+import { traced } from '../logging/index.js';
 
 /**
  * The member's Intake food log, one document per business day.
@@ -145,7 +146,7 @@ const ownImage = async (clientId, logDate, meal, image) => {
  * log points at can never be lost. A cleanup would sweep food-logs/ folders
  * for files no FoodLog references, a day or more after their day.
  */
-export const uploadFoodLogMealImage = async (userId, meal, buffer, { now = new Date() } = {}) => {
+const uploadFoodLogMealImageImpl = async (userId, meal, buffer, { now = new Date() } = {}) => {
   const n = Number(meal);
   if (!FOOD_LOG_MEALS.includes(n)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'meal must be 1 to 8');
   const type = assertValidImage(buffer, { maxBytes: env.storage.maxUploadBytes });
@@ -229,7 +230,7 @@ export const getFoodLogForDay = async (userId, { date, now = new Date() } = {}) 
  *    (coach's Set Calorie Intake, else the plan's own), or - with no plan -
  *    the member's own goal they sent, else none.
  */
-export const submitFoodLog = async (userId, input, { now = new Date() } = {}) => {
+const submitFoodLogImpl = async (userId, input, { now = new Date() } = {}) => {
   const user = await findUser(userId);
   // Only during an active plan, decided at the moment of submitting: a log
   // from the plan's last day sent after it ended is refused (no grace), and
@@ -471,6 +472,10 @@ export const getFoodLogForDayForCoach = async (coachUserId, enrollmentId, { date
   if (date === undefined) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date is required');
   return getFoodLogForDay(clientId, { date, now });
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const submitFoodLog = traced('foodLog.submitFoodLog', submitFoodLogImpl, { event: 'FOOD_LOG_SUBMIT', describe: (userId, input) => ({ userId: String(userId), date: input?.date ?? null }) });
+export const uploadFoodLogMealImage = traced('foodLog.uploadFoodLogMealImage', uploadFoodLogMealImageImpl, { event: 'FOOD_LOG_IMAGE_UPLOAD', describe: (userId, meal, buffer) => ({ userId: String(userId), meal, bytes: buffer?.length ?? 0 }) });
 
 export default {
   getFoodLogForDay,

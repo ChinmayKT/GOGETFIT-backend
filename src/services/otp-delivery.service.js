@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 
 import env from '../config/env.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Thrown by a provider adapter when the provider definitely did NOT accept
@@ -45,7 +46,7 @@ const currentProvider = () => {
  *                charge the request and keep the code valid (safe default:
  *                never a free retry that could double-send).
  */
-export const deliverOtp = async ({ e164, code, expiresAt }) => {
+const deliverOtpImpl = async ({ e164, code, expiresAt }) => {
   const provider = currentProvider();
   let timer;
   const timeout = new Promise((resolve) => {
@@ -67,3 +68,6 @@ export const deliverOtp = async ({ e164, code, expiresAt }) => {
     clearTimeout(timer);
   }
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const deliverOtp = traced('otpDelivery.deliverOtp', deliverOtpImpl, { event: 'EXTERNAL_CALL', describe: (m) => ({ provider: 'otp', e164: m?.e164 }), result: (r) => ({ status: r?.status, channel: r?.channel, messageId: r?.messageId, reason: r?.reason, ...(r?.status === 'accepted' ? {} : { level: 'warn' }) }) });

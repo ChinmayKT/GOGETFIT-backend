@@ -11,6 +11,7 @@ import {
 } from '../constants/questionnaire-definition.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import { validateQuestionnaireSave } from '../validators/questionnaire.validator.js';
+import { traced } from '../logging/index.js';
 
 /**
  * The member's own questionnaire, one per enrollment.
@@ -170,7 +171,7 @@ export const getMemberQuestionnaire = async (userId, enrollmentId) => {
  * left alone: a later correction moves `updatedAt`, and when the member finished
  * stays on the record.
  */
-export const saveMemberQuestionnaire = async (userId, enrollmentId, body) => {
+const saveMemberQuestionnaireImpl = async (userId, enrollmentId, body) => {
   const enrollment = await findOwnedEnrollment(userId, enrollmentId);
   const { answers, status: requested } = validateQuestionnaireSave(body);
 
@@ -365,6 +366,9 @@ export const listSubmittedQuestionnairesForCoach = async (coachUserId, clientUse
   const questionnaires = docs.map(toQuestionnaire);
   return { questionnaires, total: questionnaires.length };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const saveMemberQuestionnaire = traced('questionnaire.saveMemberQuestionnaire', saveMemberQuestionnaireImpl, { event: 'QUESTIONNAIRE_SAVE', describe: (userId, enrollmentId, body) => ({ userId: String(userId), enrollmentId: String(enrollmentId), submit: Boolean(body?.submit) }) });
 
 export default {
   getSubmittedQuestionnaireForCoach,

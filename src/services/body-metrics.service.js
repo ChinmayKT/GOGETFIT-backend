@@ -19,6 +19,7 @@ import { ERROR_CODES, AppError, conflict, notFound } from '../utils/errors.js';
 import { validateBodyMetricsSave, validateMediaSlot } from '../validators/body-metrics.validator.js';
 import { profileSnapshot } from './daily-update.service.js';
 import { bodyMetricsMediaFolder, getStorage } from './storage/index.js';
+import { traced } from '../logging/index.js';
 
 /**
  * A member's Body Metrics, one per enrollment - the questionnaire's model:
@@ -126,7 +127,7 @@ export const getMemberBodyMetrics = async (userId, enrollmentId) => {
  * and the three photos are on the record (age / height come from the profile); submittedAt is stamped then. A submitted
  * record refuses every write.
  */
-export const saveMemberBodyMetrics = async (userId, enrollmentId, body) => {
+const saveMemberBodyMetricsImpl = async (userId, enrollmentId, body) => {
   const enrollment = await findOwnedEnrollment(userId, enrollmentId);
   const { measurements, status } = validateBodyMetricsSave(body);
 
@@ -187,7 +188,7 @@ const discard = async (media) => {
  * Validated by its bytes; the file it replaces is removed only after the
  * record points at the new one.
  */
-export const setMemberBodyMetricsMedia = async (userId, enrollmentId, slot, buffer) => {
+const setMemberBodyMetricsMediaImpl = async (userId, enrollmentId, slot, buffer) => {
   validateMediaSlot(slot);
   const enrollment = await findOwnedEnrollment(userId, enrollmentId);
   const existing = await BodyMetrics.findOne({ userId, enrollmentId }, { status: 1 }).lean();
@@ -224,7 +225,7 @@ export const setMemberBodyMetricsMedia = async (userId, enrollmentId, slot, buff
 };
 
 /** DELETE media - clears one slot of the draft, then removes its file. */
-export const removeMemberBodyMetricsMedia = async (userId, enrollmentId, slot) => {
+const removeMemberBodyMetricsMediaImpl = async (userId, enrollmentId, slot) => {
   validateMediaSlot(slot);
   await findOwnedEnrollment(userId, enrollmentId);
   const existing = await BodyMetrics.findOne({ userId, enrollmentId }).lean();
@@ -294,6 +295,11 @@ export const listBodyMetricsForAdmin = async (userId) => {
   return listFor({ userId, status: 'submitted' });
 };
 
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const saveMemberBodyMetrics = traced('bodyMetrics.saveMemberBodyMetrics', saveMemberBodyMetricsImpl, { event: 'BODY_METRICS_SAVE', describe: (userId, enrollmentId) => ({ userId: String(userId), enrollmentId: String(enrollmentId) }) });
+export const setMemberBodyMetricsMedia = traced('bodyMetrics.setMemberBodyMetricsMedia', setMemberBodyMetricsMediaImpl, { event: 'BODY_METRICS_MEDIA_UPLOAD', describe: (userId, enrollmentId, slot, buffer) => ({ userId: String(userId), enrollmentId: String(enrollmentId), slot, bytes: buffer?.length ?? 0 }) });
+export const removeMemberBodyMetricsMedia = traced('bodyMetrics.removeMemberBodyMetricsMedia', removeMemberBodyMetricsMediaImpl, { event: 'BODY_METRICS_MEDIA_REMOVE', describe: (userId, enrollmentId, slot) => ({ userId: String(userId), enrollmentId: String(enrollmentId), slot }) });
 
 export default {
   toBodyMetrics,

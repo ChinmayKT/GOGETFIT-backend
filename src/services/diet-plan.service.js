@@ -14,6 +14,7 @@ import { toFoodRow } from './food.service.js';
 import { ACTOR_ADMIN, ACTOR_COACH, resolveEnrollmentForActor } from './diet-plan-create-data.service.js';
 import { round2 } from '../utils/fitness-calculations.js';
 import { hiddenEnrollmentIdsOn, planAccessOf, unstartedEnrollmentIds } from './plan-lifecycle.service.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Coach-assigned diet plans, read-only. See docs/diet-plans-design.md.
@@ -451,7 +452,7 @@ export const getDietPlanForDayForCoach = async (coachUserId, enrollmentId, optio
  * `targets`, meals, dates and everything else are untouched, and no document
  * is created. Returns the values as stored.
  */
-export const setCoachTargetsForCoach = async (coachUserId, enrollmentId, dietPlanId, input, { now = new Date() } = {}) => {
+const setCoachTargetsForCoachImpl = async (coachUserId, enrollmentId, dietPlanId, input, { now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
   const missing = () => notFound(ERROR_CODES.DIET_PLAN_NOT_FOUND, 'Diet plan not found');
   if (!mongoose.isValidObjectId(dietPlanId)) throw missing();
@@ -501,7 +502,7 @@ export const setCoachTargetsForCoach = async (coachUserId, enrollmentId, dietPla
  * the app sent them (validated). Everything is checked before the one insert, so
  * a refused plan writes nothing.
  */
-export const createDietPlan = async ({ actor, enrollmentId, input, now = new Date() }) => {
+const createDietPlanImpl = async ({ actor, enrollmentId, input, now = new Date() }) => {
   const enrollment = await resolveEnrollmentForActor(actor, enrollmentId);
 
   // Every referenced food must exist, be in use and be given in its own unit.
@@ -703,5 +704,9 @@ export const getDietPlanLibraryItemForCoach = async (coachUserId, planId) => {
     },
   };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createDietPlan = traced('dietPlan.createDietPlan', createDietPlanImpl, { event: 'DIET_PLAN_CREATE', describe: (args) => ({ actor: args?.actor?.kind ?? args?.actor ?? null, enrollmentId: String(args?.enrollmentId ?? '') }) });
+export const setCoachTargetsForCoach = traced('dietPlan.setCoachTargetsForCoach', setCoachTargetsForCoachImpl, { event: 'DIET_PLAN_TARGETS_SET', describe: (coachUserId, enrollmentId, dietPlanId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId), dietPlanId: String(dietPlanId) }) });
 
 export default { listDietPlanLibraryForCoach, getDietPlanLibraryItemForCoach, createDietPlan, createDietPlanForAdmin, createDietPlanForCoach, listDietPlansForAdmin, getDietPlanForDay, getDietPlanHistoryForUser, getDietPlanHistoryForCoach, getDietPlanForDayForCoach, toDietPlanView, buildSchedule, contributed };

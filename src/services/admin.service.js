@@ -8,6 +8,7 @@ import { deriveFitnessFigures } from '../utils/fitness-calculations.js';
 import { validateFitnessProfile } from '../validators/profile.validator.js';
 import { matchAndAttachPlan } from './free-diet-plan-match.service.js';
 import { phoneDetailsOf } from './user.service.js';
+import { traced } from '../logging/index.js';
 
 export const MAX_PAGE_SIZE = 100;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -170,7 +171,7 @@ export const getUserById = async (id) => {
  *   - the Free Diet Plan matched by the same matchAndAttachPlan the app's save
  *     triggers.
  */
-export const createUserByAdmin = async (input, now = new Date()) => {
+const createUserByAdminImpl = async (input, now = new Date()) => {
   if (await User.exists({ 'phone.normalized': input.phone.normalized })) {
     throw conflict(ERROR_CODES.PHONE_ALREADY_REGISTERED, 'A user with this phone number already exists');
   }
@@ -220,7 +221,7 @@ export const createUserByAdmin = async (input, now = new Date()) => {
  * rule as every other profile write. Phone, roles and status are not touched. A verified email cannot be changed - the same rule the app's own
  * profile save enforces.
  */
-export const updateUserByAdmin = async (id, input, now = new Date()) => {
+const updateUserByAdminImpl = async (id, input, now = new Date()) => {
   if (!mongoose.isValidObjectId(id)) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
   const user = await User.findById(id);
   if (!user) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
@@ -253,3 +254,7 @@ export const updateUserByAdmin = async (id, input, now = new Date()) => {
   const freeDietPlan = await matchAndAttachPlan(user);
   return { user: toAdminUser(user.toObject(), age), freeDietPlan };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createUserByAdmin = traced('admin.createUserByAdmin', createUserByAdminImpl, { event: 'MEMBER_CREATE_BY_ADMIN', describe: (input) => ({ fields: Object.keys(input ?? {}) }) });
+export const updateUserByAdmin = traced('admin.updateUserByAdmin', updateUserByAdminImpl, { event: 'MEMBER_UPDATE_BY_ADMIN', describe: (id, input) => ({ userId: String(id), fields: Object.keys(input ?? {}) }) });

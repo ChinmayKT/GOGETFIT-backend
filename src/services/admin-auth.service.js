@@ -7,6 +7,7 @@ import { openSession } from './auth-session.service.js';
 import { verifyPassword } from '../utils/password.js';
 import { refreshAge } from './user.service.js';
 import { toAdminUser } from './admin.service.js';
+import { setContextUser, traced } from '../logging/index.js';
 
 /**
  * Every rejection below returns this same error. Wrong email, no password set,
@@ -78,7 +79,7 @@ const registerSuccess = (user, now) =>
  * decided here - the token grants no privilege by itself; requireRole('admin')
  * re-reads the stored roles on every subsequent request.
  */
-export const loginWithPassword = async (email, password, now = new Date(), { userAgent = null } = {}) => {
+const loginWithPasswordImpl = async (email, password, now = new Date(), { userAgent = null } = {}) => {
   // passwordHash is select:false on the schema, so it must be asked for.
   const user = await User.findOne(emailQuery(email)).select('+auth.passwordHash');
 
@@ -103,3 +104,6 @@ export const loginWithPassword = async (email, password, now = new Date(), { use
   const { token } = await openSession(user, { kind: 'admin', userAgent });
   return { token, user: toAdminUser(user, age) };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const loginWithPassword = traced('adminAuth.loginWithPassword', loginWithPasswordImpl, { event: 'ADMIN_LOGIN', describe: (email) => ({ email: String(email ?? '').toLowerCase() }), result: (r) => ({ userId: r?.user?.id }), onResult: (r) => setContextUser(r?.user) });

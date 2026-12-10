@@ -8,6 +8,7 @@ import WorkoutPlan from '../models/workout-plan.model.js';
 import { addCalendarDays, businessDayOf, startOfBusinessDay } from '../utils/business-date.js';
 import { AppError, ERROR_CODES, conflict, forbidden } from '../utils/errors.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
+import { traced } from '../logging/index.js';
 
 /**
  * A member's coaching-plan lifecycle, from their enrollments - the one place
@@ -233,7 +234,7 @@ const livePlanOf = async (userId, exceptId, now, session) => {
  *    (lockMemberPlans), so two Starts for one member never both succeed, and
  *    a refused Start writes nothing.
  */
-export const startPlanForCoach = async (coachUserId, enrollmentId, { now = new Date() } = {}) => {
+const startPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
   const enrollment = await EnrolledClient.findById(enrollmentId, { planId: 1, hasStarted: 1, stoppedAt: 1 }).lean();
   if (enrollment.stoppedAt) throw planStopped();
@@ -318,7 +319,7 @@ const planStopped = () =>
  *    Start (or two Stops) for one member run one after the other, and the
  *    second sees what the first committed.
  */
-export const stopPlanForCoach = async (coachUserId, enrollmentId, { now = new Date() } = {}) => {
+const stopPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
   await ensureMemberLock(clientId);
   const session = await mongoose.startSession();
@@ -383,5 +384,9 @@ export const assertNoOverlappingPlan = async (userId, startDay, endDay, session)
     throw conflict(ERROR_CODES.PLAN_OVERLAP, "These dates overlap another plan of this client - a client can have only one plan at a time");
   }
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const startPlanForCoach = traced('planLifecycle.startPlanForCoach', startPlanForCoachImpl, { event: 'PLAN_START', describe: (coachUserId, enrollmentId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId) }) });
+export const stopPlanForCoach = traced('planLifecycle.stopPlanForCoach', stopPlanForCoachImpl, { event: 'PLAN_STOP', describe: (coachUserId, enrollmentId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId) }) });
 
 export default { planAccessOf, requireActivePlan, startPlanForCoach, stopPlanForCoach, planNotActive, ensureMemberLock, lockMemberPlans, assertNoOverlappingPlan };

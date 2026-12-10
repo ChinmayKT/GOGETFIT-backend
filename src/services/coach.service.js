@@ -16,6 +16,7 @@ import {
   monthOfDay,
   recordCapacityChange,
 } from './coach-capacity.service.js';
+import { traced } from '../logging/index.js';
 
 export const MAX_PAGE_SIZE = 100;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -155,7 +156,7 @@ export const findUserByPhone = async (phone) => {
  * prevent, and creating the profile is what repairs it. The duplicate rule is
  * "one profile per user", enforced here and by the unique index on userId.
  */
-export const createCoach = async (input, adminId) => {
+const createCoachImpl = async (input, adminId) => {
   const session = await mongoose.startSession();
   let coachId;
 
@@ -227,7 +228,7 @@ export const getCoachById = async (id) => {
  * deactivating a coach keeps the "coach" role, which records that the user
  * holds a coach profile.
  */
-export const updateCoach = async (id, patch, adminId) => {
+const updateCoachImpl = async (id, patch, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
 
   const update = { updatedBy: adminId };
@@ -509,3 +510,7 @@ export const getCoachForMember = async (id) => {
   const [availability, clientsCoached] = await Promise.all([memberAvailability([doc]), countClientsCoached([doc._id])]);
   return toMemberCoach(doc, user, availability.get(key), clientsCoached.get(key) ?? 0);
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createCoach = traced('coach.createCoach', createCoachImpl, { event: 'COACH_CREATE', describe: (input, adminId) => ({ userId: String(input?.userId ?? ''), adminId: String(adminId ?? '') }) });
+export const updateCoach = traced('coach.updateCoach', updateCoachImpl, { event: 'COACH_UPDATE', describe: (id, patch, adminId) => ({ coachId: String(id), fields: Object.keys(patch ?? {}), adminId: String(adminId ?? '') }) });

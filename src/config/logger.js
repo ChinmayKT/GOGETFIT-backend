@@ -1,52 +1,31 @@
-const LEVELS = { error: 0, warn: 1, info: 2, debug: 3 };
+import { inspect } from 'node:util';
 
-const PALETTE = {
-  red: '\x1b[31m',
-  green: '\x1b[32m',
-  yellow: '\x1b[33m',
-  blue: '\x1b[34m',
-  grey: '\x1b[90m',
-};
+import { log } from '../logging/engine.js';
+import { serializeError } from '../logging/sanitize.js';
 
-const COLORS = {
-  error: PALETTE.red,
-  warn: PALETTE.yellow,
-  info: PALETTE.green,
-  debug: PALETTE.grey,
-};
-const RESET = '\x1b[0m';
+/**
+ * The application's original logger API (`logger.info(message, meta)`), kept
+ * for every existing call site (API and migration scripts). It now writes
+ * through the central logging engine, so these lines land in the same daily
+ * file (type APP_LOG) with the current request id and member attached. The
+ * console keeps showing the full message and meta, as before.
+ */
 
-const configuredLevel = () => {
-  const level = (process.env.LOG_LEVEL || 'info').toLowerCase();
-  return LEVELS[level] === undefined ? LEVELS.info : LEVELS[level];
-};
-
-// Colors are only emitted for a real terminal, so redirected logs stay clean.
-// `color` overrides the level's default when a specific line should stand out.
-const paint = (level, text, color) => {
-  if (!process.stdout.isTTY) return text;
-  return `${PALETTE[color] || COLORS[level]}${text}${RESET}`;
-};
-
-const write = (level, message, meta, options) => {
-  if (LEVELS[level] > configuredLevel()) return;
-
-  const line = `${new Date().toISOString()} ${level.toUpperCase()} ${message}`;
-  const painted = paint(level, line, options && options.color);
-  const stream = level === 'error' || level === 'warn' ? console.error : console.log;
-
-  if (meta === undefined) {
-    stream(painted);
-  } else {
-    stream(painted, meta);
-  }
+const write = (level, message, meta) => {
+  const text = String(message);
+  const fields = { message: text };
+  if (meta instanceof Error) fields.error = serializeError(meta);
+  else if (meta !== undefined) fields.meta = meta;
+  const consoleMessage = meta === undefined ? text : `${text} ${meta instanceof Error ? meta.stack ?? meta.message : inspect(meta, { depth: 4 })}`;
+  log(level, 'APP_LOG', fields, { consoleMessage, maxString: 20000 });
 };
 
 export const logger = {
-  error: (message, meta, options) => write('error', message, meta, options),
-  warn: (message, meta, options) => write('warn', message, meta, options),
-  info: (message, meta, options) => write('info', message, meta, options),
-  debug: (message, meta, options) => write('debug', message, meta, options),
+  error: (message, meta) => write('error', message, meta),
+  warn: (message, meta) => write('warn', message, meta),
+  info: (message, meta) => write('info', message, meta),
+  debug: (message, meta) => write('debug', message, meta),
+  fatal: (message, meta) => write('fatal', message, meta),
 };
 
 export default logger;

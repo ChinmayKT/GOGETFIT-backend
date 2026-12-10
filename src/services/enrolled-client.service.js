@@ -12,6 +12,7 @@ import { ERROR_CODES, badRequest, notFound } from '../utils/errors.js';
 import { businessDayOf } from '../utils/business-date.js';
 import { consumeSlot, prepareBooking } from './coach-capacity.service.js';
 import { assertNoOverlappingPlan, ensureMemberLock, lockMemberPlans } from './plan-lifecycle.service.js';
+import { traced } from '../logging/index.js';
 
 export const MAX_PAGE_SIZE = 100;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -399,7 +400,7 @@ export const priceAfterCoupon = (basePrice, discountPercent = 0) => {
  * due - the portal shows the difference before the admin confirms. The response
  * reports the price due and that difference.
  */
-export const createManualEnrollment = async (input, adminId, at = clockNow()) => {
+const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
   // Uses this month's capacity whatever the enroll date, which stays as entered.
   await prepareBooking(input.coachId, at);
   // A dated (started) enrollment takes the member's plan lock below - its
@@ -532,3 +533,6 @@ export const createManualEnrollment = async (input, adminId, at = clockNow()) =>
     },
   };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createManualEnrollment = traced('enrolledClient.createManualEnrollment', createManualEnrollmentImpl, { event: 'ADMIN_ENROLLMENT_CREATE', describe: (input, adminId) => ({ userId: String(input?.userId ?? ''), coachId: String(input?.coachId ?? ''), planId: String(input?.planId ?? ''), adminId: String(adminId ?? '') }) });

@@ -11,6 +11,7 @@ import { clientOfCoachEnrollment } from './diet-plan.service.js';
 import { planAccessOf, planNotActive } from './plan-lifecycle.service.js';
 import { rewardDailyUpdateSafely } from './rewards.service.js';
 import { CALORIE_OUT_PARTS } from '../validators/daily-update.validator.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Daily Update (Journey Module 6): one record per member per business day,
@@ -140,7 +141,7 @@ export const getDailyUpdateForDay = async (userId, { date, now = new Date() } = 
  * Calorie In is read from the day's food log here, never taken from the app;
  * the Calorie Out total and the energy balance are summed here from the parts.
  */
-export const submitDailyUpdate = async (userId, date, input, { now = new Date() } = {}) => {
+const submitDailyUpdateImpl = async (userId, date, input, { now = new Date() } = {}) => {
   assertDay(date);
   const user = await findUser(userId);
   const today = businessDayOf(now);
@@ -281,6 +282,9 @@ export const getDailyUpdateForDayForCoach = async (coachUserId, enrollmentId, { 
   if (date === undefined) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date is required');
   return getDailyUpdateForDay(clientId, { date, now });
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const submitDailyUpdate = traced('dailyUpdate.submitDailyUpdate', submitDailyUpdateImpl, { event: 'DAILY_UPDATE_SUBMIT', describe: (userId, date) => ({ userId: String(userId), date }) });
 
 export default {
   getDailyUpdateForDay,

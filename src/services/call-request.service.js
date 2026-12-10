@@ -4,6 +4,7 @@ import CallRequest from '../models/call-request.model.js';
 import CartItem from '../models/cart-item.model.js';
 import User from '../models/user.model.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Callback Requests. Identity, phone and products all come from the database
@@ -138,7 +139,7 @@ export const getEligibility = async (userId) => {
  * for the same idempotencyKey was returned (a retry). A member who already has
  * a pending request gets 409 CALL_REQUEST_PENDING.
  */
-export const createCallRequest = async (userId, { preferredTime, idempotencyKey = null }, now = new Date()) => {
+const createCallRequestImpl = async (userId, { preferredTime, idempotencyKey = null }, now = new Date()) => {
   const byKey = () => (idempotencyKey ? CallRequest.findOne({ userId, idempotencyKey }).lean() : null);
 
   const retry = await byKey();
@@ -237,7 +238,7 @@ export const getCallRequestById = async (id) => {
 };
 
 /** NOT_DONE -> DONE, atomically. A DONE call is never silently overwritten. */
-export const completeCallRequest = async (id, adminId, comments, now = new Date()) => {
+const completeCallRequestImpl = async (id, adminId, comments, now = new Date()) => {
   const doc = await CallRequest.findOneAndUpdate(
     { _id: id, callStatus: 'NOT_DONE' },
     { $set: { callStatus: 'DONE', comments, completedAt: now, completedBy: adminId } },
@@ -255,7 +256,7 @@ export const completeCallRequest = async (id, adminId, comments, now = new Date(
  * comment stays visible (and the member is locked again). One pipeline update, so no second writer can slip
  * between the read of the old values and the write.
  */
-export const reopenCallRequest = async (id, adminId, now = new Date()) => {
+const reopenCallRequestImpl = async (id, adminId, now = new Date()) => {
   const doc = await CallRequest.findOneAndUpdate(
     { _id: id, callStatus: 'DONE' },
     [
@@ -297,3 +298,8 @@ export const reopenCallRequest = async (id, adminId, now = new Date()) => {
   }
   throw notFoundError();
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createCallRequest = traced('callRequest.createCallRequest', createCallRequestImpl, { event: 'CALLBACK_REQUEST_CREATE', describe: (userId, input) => ({ userId: String(userId), preferredTime: input?.preferredTime ?? null }) });
+export const completeCallRequest = traced('callRequest.completeCallRequest', completeCallRequestImpl, { event: 'CALLBACK_REQUEST_COMPLETE', describe: (id, adminId) => ({ callRequestId: String(id), adminId: String(adminId ?? '') }) });
+export const reopenCallRequest = traced('callRequest.reopenCallRequest', reopenCallRequestImpl, { event: 'CALLBACK_REQUEST_REOPEN', describe: (id, adminId) => ({ callRequestId: String(id), adminId: String(adminId ?? '') }) });

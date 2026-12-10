@@ -13,6 +13,7 @@ import {
   refreshAge,
   toPublicUser,
 } from './user.service.js';
+import { setContextUser, traced } from '../logging/index.js';
 
 /**
  * The phone identity for a login, plus the parsed details when the number is
@@ -42,7 +43,7 @@ const resolveLoginPhone = async (rawPhone, countryIso) => {
  * No user is created here, even when registrations are open - the account is
  * only created after the code is verified.
  */
-export const requestOtp = async (rawPhone, countryIso, { ip, now = new Date() } = {}) => {
+const requestOtpImpl = async (rawPhone, countryIso, { ip, now = new Date() } = {}) => {
   const { normalized, details, existing } = await resolveLoginPhone(rawPhone, countryIso);
   const existingUser = existing ?? (await findByNormalizedPhone(normalized));
 
@@ -79,11 +80,8 @@ export const requestOtp = async (rawPhone, countryIso, { ip, now = new Date() } 
     logger.warn(`OTP delivery uncertain for ${normalized}: ${delivery.reason}`);
   }
 
-  if (env.otp.debug) {
-    logger.debug(`OTP issued for ${normalized}: ${code}`);
-  } else {
-    logger.info(`OTP issued for ${normalized}`);
-  }
+  // The code itself is never logged (OTP_DEBUG returns it to the app as devOtp).
+  logger.info(`OTP issued for ${normalized}`);
 
   return {
     phone: normalized,
@@ -100,7 +98,7 @@ export const requestOtp = async (rawPhone, countryIso, { ip, now = new Date() } 
  * Step 2: verify the code, then resolve the user.
  * Existing user -> log in. Unknown phone -> create only now, if allowed.
  */
-export const verifyOtpAndLogin = async (rawPhone, code, countryIso, { userAgent = null } = {}) => {
+const verifyOtpAndLoginImpl = async (rawPhone, code, countryIso, { userAgent = null } = {}) => {
   const { normalized, details, existing } = await resolveLoginPhone(rawPhone, countryIso);
 
   await verifyOtp(normalized, code);
@@ -130,3 +128,7 @@ export const verifyOtpAndLogin = async (rawPhone, code, countryIso, { userAgent 
     user: toPublicUser(user, age),
   };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const requestOtp = traced('auth.requestOtp', requestOtpImpl, { event: 'OTP_REQUEST', describe: (phone, countryIso) => ({ claimedPhone: String(phone ?? ''), countryIso }), result: (r) => ({ isNewUser: r?.isNewUser, normalizedPhone: r?.phone }) });
+export const verifyOtpAndLogin = traced('auth.verifyOtpAndLogin', verifyOtpAndLoginImpl, { event: 'LOGIN', describe: (phone, code, countryIso) => ({ claimedPhone: String(phone ?? ''), countryIso }), result: (r) => ({ userId: r?.user?.id, isNewUser: r?.isNewUser }), onResult: (r) => setContextUser(r?.user) });

@@ -10,6 +10,7 @@ import User from '../models/user.model.js';
 import { ROLE_COACH, hasRole } from '../constants/roles.js';
 import { AppError, ERROR_CODES, unauthorized } from '../utils/errors.js';
 import { signUserToken, verifyUserToken } from '../utils/jwt.js';
+import { runJob, traced } from '../logging/index.js';
 
 /**
  * Device sessions. Every login opens one and hands back its token:
@@ -69,7 +70,7 @@ export const isMultiDeviceAccount = (user) => hasRole(user, ROLE_COACH);
  * in one atomic update (the last login to write it wins), and the replaced
  * sessions are marked for the record. A coach's is simply added.
  */
-export const openSession = async (user, { kind = 'app', userAgent = null } = {}) => {
+const openSessionImpl = async (user, { kind = 'app', userAgent = null } = {}) => {
   // The _id is MongoDB's ObjectId, unguessable on its own and further bound
   // into a token only the server can sign.
   const session = await AuthSession.create({
@@ -84,10 +85,19 @@ export const openSession = async (user, { kind = 'app', userAgent = null } = {})
     await User.updateOne({ _id: user._id }, { $set: { activeAppSessionId: session._id } });
     // Audit only (the pointer already decides): the other open app sessions
     // were replaced by this login.
-    AuthSession.updateMany(
-      { userId: user._id, kind: 'app', revokedAt: null, _id: { $ne: session._id } },
-      { $set: { revokedAt: new Date(), revokedReason: SESSION_REVOKED_REASONS.SIGNED_IN_ELSEWHERE } },
-    ).catch((error) => logger.warn(`Replaced sessions not marked: ${error.message}`));
+    // Background job (own correlation id, keeps this request's id); a failure
+    // is logged with its stack and never affects the login.
+    runJob(
+      'MARK_REPLACED_SESSIONS',
+      async () => {
+        const res = await AuthSession.updateMany(
+          { userId: user._id, kind: 'app', revokedAt: null, _id: { $ne: session._id } },
+          { $set: { revokedAt: new Date(), revokedReason: SESSION_REVOKED_REASONS.SIGNED_IN_ELSEWHERE } },
+        );
+        return { processed: res.modifiedCount };
+      },
+      { ids: { userId: String(user._id), keptSessionId: String(session._id) } },
+    );
   }
   return { token, sessionId: String(session._id) };
 };
@@ -124,8 +134,13 @@ export const authenticateToken = async (token, now = new Date()) => {
 
   // "Last seen" for support, written at most once a day - never a write per request.
   if (!session.lastUsedAt || now - new Date(session.lastUsedAt) > DAY_MS) {
-    AuthSession.updateOne({ _id: session._id }, { $set: { lastUsedAt: now } }).catch((error) =>
-      logger.warn(`Session lastUsedAt not updated: ${error.message}`),
+    runJob(
+      'SESSION_LAST_USED_UPDATE',
+      async () => {
+        const res = await AuthSession.updateOne({ _id: session._id }, { $set: { lastUsedAt: now } });
+        return { processed: res.modifiedCount };
+      },
+      { ids: { sessionId: String(session._id) } },
     );
   }
   return { payload, session, sessionId: String(session._id), legacy: false };
@@ -178,7 +193,7 @@ export const assertSessionActive = (user, auth) => {
  * the app it also clears the account's pointer - only if it still names this
  * session, so a stale device can never sign out a newer one. Safe to repeat.
  */
-export const revokeCurrentSession = async (auth, now = new Date()) => {
+const revokeCurrentSessionImpl = async (auth, now = new Date()) => {
   if (auth.sessionId) {
     await AuthSession.updateOne(
       { _id: auth.sessionId, revokedAt: null },
@@ -202,9 +217,14 @@ export const revokeCurrentSession = async (auth, now = new Date()) => {
  * while the account has no active app session (requireAuth refuses a
  * pre-session token otherwise). A session token has nothing to swap.
  */
-export const upgradeLegacySession = async (user, auth, { userAgent = null } = {}) => {
+const upgradeLegacySessionImpl = async (user, auth, { userAgent = null } = {}) => {
   if (!auth.legacy) return { token: null };
   const { token } = await openSession(user, { kind: 'app', userAgent });
   await revokeCurrentSession(auth);
   return { token };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const openSession = traced('authSession.openSession', openSessionImpl, { describe: (user, opts) => ({ userId: String(user?._id), kind: opts?.kind ?? 'app' }) });
+export const revokeCurrentSession = traced('authSession.revokeCurrentSession', revokeCurrentSessionImpl, { event: 'LOGOUT', describe: (auth) => ({ sessionId: auth?.sessionId ?? null, legacy: Boolean(auth?.legacy) }) });
+export const upgradeLegacySession = traced('authSession.upgradeLegacySession', upgradeLegacySessionImpl, { event: 'SESSION_UPGRADE', describe: (user) => ({ userId: String(user?._id) }) });

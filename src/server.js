@@ -1,8 +1,20 @@
 import http from 'node:http';
 
+// First: the MongoDB logging plugin must be registered before any model compiles.
+import './logging/register.js';
+
 import env, { assertRuntimeEnv } from './config/env.js';
-import logger from './config/logger.js';
 import app from './app.js';
+import {
+  closeLogging,
+  describeLogging,
+  installProcessHandlers,
+  log,
+  runJob,
+  serializeError,
+  startRetentionSchedule,
+  watchMongoConnection,
+} from './logging/index.js';
 import connectDatabase, { disconnectDatabase } from './config/database.js';
 import User from './models/user.model.js';
 import Otp from './models/otp.model.js';
@@ -21,7 +33,8 @@ import { ensureTalksIndexes } from './models/talks.models.js';
  * Unique indexes are hard database constraints, so they are built at startup
  * rather than being left to Mongoose's background autoIndex behaviour.
  */
-const ensureIndexes = async () => {
+const ensureIndexes = () =>
+  runJob('STARTUP_INDEX_SYNC', async () => {
   await Promise.all([
     User.syncIndexes(),
     Otp.syncIndexes(),
@@ -43,8 +56,8 @@ const ensureIndexes = async () => {
     // Logged-out pre-session tokens vanish once they would have expired (TTL).
     RevokedToken.syncIndexes(),
   ]);
-  logger.info('MongoDB indexes verified');
-};
+  return { processed: 12 };
+  }, { rethrow: true });
 
 /**
  * The listening callback can fire even when the bind failed (address() is then
@@ -69,29 +82,48 @@ const listen = (server, port) =>
   });
 
 const shutdown = async (server, signal) => {
-  logger.info(`${signal} received, shutting down`);
+  log('info', 'APP_SHUTDOWN_STARTED', { signal });
 
   await new Promise((resolve) => server.close(resolve));
-  await disconnectDatabase().catch((error) => logger.error(error.message));
+  await disconnectDatabase().catch((error) => log('error', 'APP_SHUTDOWN_DB_CLOSE_FAILED', { error: serializeError(error) }));
 
+  log('info', 'APP_SHUTDOWN_COMPLETED', { signal, uptimeSeconds: Math.round(process.uptime()) });
+  await closeLogging();
   process.exit(0);
 };
 
 const startServer = async () => {
   const server = http.createServer(app);
+  const startedAt = process.hrtime.bigint();
+
+  // Uncaught exceptions / unhandled rejections: FATAL with stack, flush, exit 1.
+  installProcessHandlers({
+    onFatal: async () => {
+      await new Promise((resolve) => server.close(resolve));
+      await disconnectDatabase().catch(() => {});
+    },
+  });
+
+  log('info', 'APP_STARTING', { nodeEnv: env.nodeEnv, port: env.port, logging: describeLogging() });
 
   try {
     assertRuntimeEnv();
     await connectDatabase();
+    watchMongoConnection();
     await ensureIndexes();
     await listen(server, env.port);
 
-    logger.info(`GOGETFIT backend running on port ${env.port} [${env.nodeEnv}]`, undefined, {
-      color: 'blue',
+    log('info', 'APP_STARTED', {
+      message: `GOGETFIT backend running on port ${env.port} [${env.nodeEnv}]`,
+      port: env.port,
+      nodeEnv: env.nodeEnv,
+      startupMs: Math.round(Number(process.hrtime.bigint() - startedAt) / 1e6),
     });
+    startRetentionSchedule();
   } catch (error) {
-    logger.error(`Failed to start server: ${error.message}`);
+    log('fatal', 'APP_START_FAILED', { message: `Failed to start server: ${error.message}`, error: serializeError(error) });
     await disconnectDatabase().catch(() => {});
+    await closeLogging();
     process.exit(1);
   }
 
@@ -100,14 +132,6 @@ const startServer = async () => {
       shutdown(server, signal).catch(() => process.exit(1));
     });
   }
-
-  process.on('unhandledRejection', (reason) => {
-    logger.error('Unhandled promise rejection', reason);
-  });
-  process.on('uncaughtException', (error) => {
-    logger.error('Uncaught exception', error);
-    process.exit(1);
-  });
 
   return server;
 };

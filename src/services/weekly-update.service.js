@@ -26,6 +26,7 @@ import { profileSnapshot } from './daily-update.service.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
 import { listMemberEnrollments } from './member-enrollment.service.js';
 import { getStorage, weeklyUpdateMediaFolder } from './storage/index.js';
+import { traced } from '../logging/index.js';
 
 /**
  * Weekly Updates: a member's measurements and progress photos, by report date.
@@ -144,7 +145,7 @@ export const getMemberWeeklyUpdate = async (userId, date, { now = new Date() } =
  * the first upload). Validated by its bytes; the file it replaces is removed
  * only once the record points at the new one.
  */
-export const setMemberWeeklyUpdateMedia = async (userId, date, slot, buffer, { now = new Date() } = {}) => {
+const setMemberWeeklyUpdateMediaImpl = async (userId, date, slot, buffer, { now = new Date() } = {}) => {
   validateWeeklyMediaSlot(slot);
   const reportDate = validateReportDate(date, 'date');
   assertToday(reportDate, now);
@@ -190,7 +191,7 @@ export const setMemberWeeklyUpdateMedia = async (userId, date, slot, buffer, { n
 };
 
 /** DELETE media - clears one slot of today's draft, then removes its file. */
-export const removeMemberWeeklyUpdateMedia = async (userId, date, slot, { now = new Date() } = {}) => {
+const removeMemberWeeklyUpdateMediaImpl = async (userId, date, slot, { now = new Date() } = {}) => {
   validateWeeklyMediaSlot(slot);
   const reportDate = validateReportDate(date, 'date');
   assertToday(reportDate, now);
@@ -214,7 +215,7 @@ export const removeMemberWeeklyUpdateMedia = async (userId, date, slot, { now = 
  * final, so concurrent submits of one draft produce one record, and a retry
  * carrying the same submissionId gets that record back.
  */
-export const submitMemberWeeklyUpdate = async (userId, body, { now = new Date() } = {}) => {
+const submitMemberWeeklyUpdateImpl = async (userId, body, { now = new Date() } = {}) => {
   const { reportDate, measurements, submissionId } = validateWeeklyUpdateSubmission(body);
   assertToday(reportDate, now);
   const enrollment = await enrollmentFor(userId, now);
@@ -324,6 +325,11 @@ export const getWeeklyUpdateForCoach = async (coachUserId, enrollmentId, date) =
   if (!doc) throw notFound(ERROR_CODES.WEEKLY_UPDATE_NOT_FOUND, 'No Weekly Update for that date');
   return { weeklyUpdate: toWeeklyUpdate(doc) };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const submitMemberWeeklyUpdate = traced('weeklyUpdate.submitMemberWeeklyUpdate', submitMemberWeeklyUpdateImpl, { event: 'WEEKLY_UPDATE_SUBMIT', describe: (userId, body) => ({ userId: String(userId), reportDate: body?.reportDate ?? body?.date ?? null }) });
+export const setMemberWeeklyUpdateMedia = traced('weeklyUpdate.setMemberWeeklyUpdateMedia', setMemberWeeklyUpdateMediaImpl, { event: 'WEEKLY_UPDATE_MEDIA_UPLOAD', describe: (userId, date, slot, buffer) => ({ userId: String(userId), date, slot, bytes: buffer?.length ?? 0 }) });
+export const removeMemberWeeklyUpdateMedia = traced('weeklyUpdate.removeMemberWeeklyUpdateMedia', removeMemberWeeklyUpdateMediaImpl, { event: 'WEEKLY_UPDATE_MEDIA_REMOVE', describe: (userId, date, slot) => ({ userId: String(userId), date, slot }) });
 
 export default {
   toWeeklyUpdate,

@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import GogetfitPlan, { PLAN_CURRENCY, PLAN_LEVELS } from '../models/gogetfit-plan.model.js';
 import { assertChallengeReward } from '../validators/gogetfit-plan.validator.js';
+import { traced } from '../logging/index.js';
 
 export const MAX_PAGE_SIZE = 100;
 export const DEFAULT_PAGE_SIZE = 25;
@@ -181,7 +182,7 @@ export const getPlanById = async (id) => {
   return doc ? toPlanDetail(doc) : null;
 };
 
-export const createPlan = async (input, adminId) => {
+const createPlanImpl = async (input, adminId) => {
   const created = await GogetfitPlan.create({
     name: input.name,
     planType: input.planType,
@@ -202,7 +203,7 @@ export const createPlan = async (input, adminId) => {
  * metadata, migration stamp and createdAt/createdBy survive untouched. Every
  * field is editable, as it was in the legacy admin.
  */
-export const updatePlan = async (id, patch, adminId) => {
+const updatePlanImpl = async (id, patch, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
 
   const current = await GogetfitPlan.findById(id).lean();
@@ -241,7 +242,7 @@ export const updatePlan = async (id, patch, adminId) => {
  * point at plans by id - removing the document would orphan that history.
  * Reversible with PATCH { status: "active" }.
  */
-export const archivePlan = async (id, adminId) => {
+const archivePlanImpl = async (id, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
   const doc = await GogetfitPlan.findByIdAndUpdate(
     id,
@@ -250,3 +251,8 @@ export const archivePlan = async (id, adminId) => {
   ).lean();
   return doc ? toPlanDetail(doc) : null;
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const createPlan = traced('gogetfitPlan.createPlan', createPlanImpl, { event: 'PLAN_CATALOG_CREATE', describe: (input, adminId) => ({ adminId: String(adminId ?? '') }) });
+export const updatePlan = traced('gogetfitPlan.updatePlan', updatePlanImpl, { event: 'PLAN_CATALOG_UPDATE', describe: (id, patch, adminId) => ({ planId: String(id), fields: Object.keys(patch ?? {}), adminId: String(adminId ?? '') }) });
+export const archivePlan = traced('gogetfitPlan.archivePlan', archivePlanImpl, { event: 'PLAN_CATALOG_ARCHIVE', describe: (id, adminId) => ({ planId: String(id), adminId: String(adminId ?? '') }) });

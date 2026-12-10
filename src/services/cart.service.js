@@ -15,6 +15,7 @@ import { recordReferralForEnrollment, resolveAmbassadorCoupon } from './brand-am
 import { priceAfterCoupon } from './enrolled-client.service.js';
 import { toMemberCoach } from './coach.service.js';
 import { toMemberPlan } from './gogetfit-plan.service.js';
+import { traced } from '../logging/index.js';
 
 /**
  * The member's cart, and the purchase that turns a cart item into an enrollment.
@@ -164,7 +165,7 @@ export const listCart = async (userId) => {
  * prevents a duplicate - two taps in the same moment both pass a read check, so
  * the duplicate key error is caught and reported rather than prevented by reading.
  */
-export const addToCart = async (userId, { coachId, planId }) => {
+const addToCartImpl = async (userId, { coachId, planId }) => {
   await assertPurchasable({ coachId, planId });
 
   try {
@@ -183,7 +184,7 @@ export const addToCart = async (userId, { coachId, planId }) => {
  * Removes one item. Scoped by userId in the query itself, so one member can
  * never remove another's item - a wrong id is simply "not found".
  */
-export const removeFromCart = async (userId, cartItemId) => {
+const removeFromCartImpl = async (userId, cartItemId) => {
   if (!mongoose.isValidObjectId(cartItemId)) return null;
 
   const doc = await CartItem.findOneAndUpdate(
@@ -218,7 +219,7 @@ export const listMemberCoupons = async (at = new Date()) => {
  * The authoritative total for one cart item, with an optional coupon. The app
  * displays what this returns and never computes a discount of its own.
  */
-export const quoteCartItem = async (userId, cartItemId, { couponId = null, couponCode = null, useCoins = false, at = new Date() } = {}) => {
+const quoteCartItemImpl = async (userId, cartItemId, { couponId = null, couponCode = null, useCoins = false, at = new Date() } = {}) => {
   if (!mongoose.isValidObjectId(cartItemId)) return null;
 
   const item = await CartItem.findOne({ _id: cartItemId, userId, status: 'active' }).lean();
@@ -265,7 +266,7 @@ export const quoteCartItem = async (userId, cartItemId, { couponId = null, coupo
  * NOT PROOF OF PAYMENT: today the app generates this reference itself and nothing
  * here verifies it. See docs/coach-monthly-slots.md before accepting real payments.
  */
-export const purchaseCartItem = async (
+const purchaseCartItemImpl = async (
   userId,
   cartItemId,
   { couponId = null, couponCode = null, useCoins = false, paymentReference, paymentMethod = null, at = new Date() },
@@ -396,3 +397,9 @@ export const purchaseCartItem = async (
 
   return { enrolledClientId: String(createdId), pricing, idempotent: false };
 };
+
+// Execution logging: start / completion / failure of these operations, tied to the request.
+export const addToCart = traced('cart.addToCart', addToCartImpl, { event: 'CART_ADD', describe: (userId, input) => ({ userId: String(userId), coachId: String(input?.coachId ?? ''), planId: String(input?.planId ?? '') }) });
+export const removeFromCart = traced('cart.removeFromCart', removeFromCartImpl, { event: 'CART_REMOVE', describe: (userId, cartItemId) => ({ userId: String(userId), cartItemId: String(cartItemId) }) });
+export const quoteCartItem = traced('cart.quoteCartItem', quoteCartItemImpl, { event: 'CART_QUOTE', describe: (userId, cartItemId, o = {}) => ({ cartItemId: String(cartItemId), couponId: o.couponId ?? null, couponCode: o.couponCode ?? null, useCoins: Boolean(o.useCoins) }), result: (r) => ({ finalAmount: r?.pricing?.finalAmount, discountAmount: r?.pricing?.discountAmount }) });
+export const purchaseCartItem = traced('cart.purchaseCartItem', purchaseCartItemImpl, { event: 'PLAN_PURCHASE', describe: (userId, cartItemId, o = {}) => ({ userId: String(userId), cartItemId: String(cartItemId), paymentReference: o.paymentReference ?? null, paymentMethod: o.paymentMethod ?? null, couponId: o.couponId ?? null, couponCode: o.couponCode ?? null, useCoins: Boolean(o.useCoins) }), result: (r) => (r ? { enrolledClientId: r.enrolledClientId, idempotentReplay: r.idempotent, originalAmount: r.pricing?.originalAmount, finalAmount: r.pricing?.finalAmount, coinsRedeemed: r.pricing?.coins?.redeemed } : { found: false, level: 'warn' }) });

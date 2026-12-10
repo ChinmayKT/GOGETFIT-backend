@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 
 import logger from '../../config/logger.js';
+import { log, serializeError } from '../../logging/index.js';
 
 /**
  * Stores uploads on the local filesystem and serves them as static files.
@@ -35,7 +36,17 @@ export class LocalStorageDriver {
 
     const directory = path.join(this.rootDirectory, safeFolder);
     await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(directory, fileName), buffer);
+    const started = process.hrtime.bigint();
+    try {
+      await fs.writeFile(path.join(directory, fileName), buffer);
+    } catch (error) {
+      log('error', 'FILE_STORE_FAILED', { file: { folder: safeFolder, name: fileName, bytes: buffer.length }, error: serializeError(error) });
+      throw error;
+    }
+    log('info', 'FILE_STORED', {
+      file: { folder: safeFolder, name: fileName, bytes: buffer.length, driver: 'local' },
+      durationMs: Math.round(Number(process.hrtime.bigint() - started) / 1e5) / 10,
+    });
 
     return `${this.publicBaseUrl}${this.publicPath}/${safeFolder}/${fileName}`;
   }
@@ -46,6 +57,7 @@ export class LocalStorageDriver {
 
     try {
       await fs.unlink(path.join(this.rootDirectory, relative));
+      log('info', 'FILE_REMOVED', { file: { path: relative, driver: 'local' } });
       return true;
     } catch (error) {
       if (error.code !== 'ENOENT') {
