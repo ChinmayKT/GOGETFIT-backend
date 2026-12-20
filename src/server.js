@@ -111,6 +111,11 @@ const startServer = async () => {
 
   try {
     assertRuntimeEnv();
+    if (env.otp.debugKey) {
+      log('warn', 'OTP_DEBUG_KEY_ON', {
+        message: 'OTP_DEBUG_KEY is set: test builds see every OTP. Remove it once WhatsApp OTP is live.',
+      });
+    }
     await connectDatabase();
     watchMongoConnection();
     await ensureIndexes();

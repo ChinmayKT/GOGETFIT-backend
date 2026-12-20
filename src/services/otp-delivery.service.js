@@ -26,7 +26,11 @@ const logProvider = {
 
 let override = null;
 
-/** Tests (and Phase 3's WhatsApp adapter) plug a provider in here. */
+/**
+ * Tests (and Phase 3's WhatsApp adapter) plug a provider in here.
+ * WHEN WHATSAPP SHIPS: delete OTP_DEBUG_KEY from the server's .env.production
+ * (see src/utils/otp-debug-key.js), or test builds keep seeing every code.
+ */
 export const setOtpDeliveryProvider = (provider) => {
   override = provider;
 };
