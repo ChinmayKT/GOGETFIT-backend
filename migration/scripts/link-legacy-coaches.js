@@ -135,7 +135,9 @@ export const applyCoachLinks = async (plan, at = new Date()) => {
           // Unlinked, or the same dangling id the plan saw - never a valid link.
           coachId: e.currentCoachId ? new mongoose.Types.ObjectId(e.currentCoachId) : null,
         },
-        { $set: { coachId, 'legacy.coachResolvedBy': group.result.by, updatedAt: at } },
+        // migratedAt moves with updatedAt: this is a migration write, and the
+        // enrollment rerun guard reads updatedAt > migratedAt as an app edit.
+        { $set: { coachId, 'legacy.coachResolvedBy': group.result.by, updatedAt: at, 'migration.migratedAt': at } },
       );
       assignments.push({ ...e, coachId: String(coachId), coachName: group.result.coach.name, by: group.result.by, written: res.modifiedCount === 1 });
     }

@@ -27,6 +27,21 @@ export const ELIGIBILITY_DEFAULTS = Object.freeze({
   toExclusive: '2026-12-02 00:00:00',
 });
 
+/**
+ * The window in force for this process: the defaults, with the end moved by
+ * MIGRATION_ELIGIBILITY_TO_EXCLUSIVE for a later owner-approved batch (batch 3,
+ * 2026-12-20, used 2026-12-21 00:00:00). The rule itself never changes - only
+ * how late a qualifying payment may be.
+ */
+export const eligibilityWindow = (env = process.env) => {
+  const window = {
+    from: ELIGIBILITY_DEFAULTS.from,
+    toExclusive: env.MIGRATION_ELIGIBILITY_TO_EXCLUSIVE || ELIGIBILITY_DEFAULTS.toExclusive,
+  };
+  assertWindow(window);
+  return window;
+};
+
 const DATETIME = /^\d{4}-\d{2}-\d{2}( \d{2}:\d{2}:\d{2})?$/;
 
 /** The SELECT DISTINCT user_id statement; takes [from, toExclusive]. */
@@ -60,7 +75,7 @@ export const fingerprintIds = (ids) => crypto
  * The eligible-user manifest: sorted legacy user ids, the qualifying
  * enrollments' summary and a fingerprint every later stage re-checks.
  */
-export const buildEligibilityManifest = async (window = ELIGIBILITY_DEFAULTS) => {
+export const buildEligibilityManifest = async (window = eligibilityWindow()) => {
   assertWindow(window);
   const params = [window.from, window.toExclusive];
   const userIds = (await query(eligibleUserIdsSql(), params))

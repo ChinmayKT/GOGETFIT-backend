@@ -31,6 +31,7 @@ import mongoose from 'mongoose';
 import logger from '../../src/config/logger.js';
 import DietPlan from '../../src/models/diet-plan.model.js';
 import { closePool } from '../config/mariadb.js';
+import { byPlan, planScopeUserIds, scopePlans } from '../config/plan-scope.js';
 import { assertMigrationConnection, assertMigrationTarget } from '../config/target.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
 import {
@@ -99,10 +100,14 @@ export const runDietPlanMigration = async ({ apply = false, runId = null, verifi
   const source = migrationEnv.source;
   logger.info(`Diet plan migration (${dryRun ? 'DRY RUN' : 'APPLY'}) ${describeMysqlTarget()} [read-only] -> ${target.host}/${target.database}`);
 
-  const plans = await extractDietPlans();
-  const dateRows = await extractDietPlanDates();
-  const mealRows = await extractVisibleMealRows();
-  const hidden = await extractHiddenMealRows();
+  // Optional batch scope (MIGRATION_PLAN_SCOPE_ALLOWLIST): whole users only, so
+  // the replay still sees every plan the legacy screen could pick for them.
+  const scope = planScopeUserIds();
+  const { plans, planIds, narrowed } = scopePlans(await extractDietPlans(), 'diet_plan_id', scope);
+  const scoped = (rows) => byPlan(rows, 'diet_plan_id', planIds, narrowed);
+  const dateRows = scoped(await extractDietPlanDates());
+  const mealRows = scoped(await extractVisibleMealRows());
+  const hidden = scoped(await extractHiddenMealRows());
   const personIds = [...new Set(plans.flatMap((p) => [Number(p.user_id), Number(p.created_by)]))];
   const legacyUsers = await extractLegacyUsers(personIds);
   const legacyCoaches = await extractLegacyCoaches();

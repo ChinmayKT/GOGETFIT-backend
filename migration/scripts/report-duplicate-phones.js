@@ -44,7 +44,7 @@ export const parseArgs = (argv) => {
   const value = (name) => argv.find((a) => a.startsWith(`--${name}=`))?.slice(name.length + 3) ?? null;
   return {
     from: value('from') ?? ELIGIBILITY_DEFAULTS.from,
-    toExclusive: value('to-exclusive') ?? ELIGIBILITY_DEFAULTS.toExclusive,
+    toExclusive: value('to-exclusive') ?? (process.env.MIGRATION_ELIGIBILITY_TO_EXCLUSIVE || ELIGIBILITY_DEFAULTS.toExclusive),
   };
 };
 

@@ -27,6 +27,7 @@ import mongoose from 'mongoose';
 
 import logger from '../../src/config/logger.js';
 import { closePool } from '../config/mariadb.js';
+import { byPlan, planScopeUserIds, scopePlans } from '../config/plan-scope.js';
 import { assertMigrationConnection, assertMigrationTarget } from '../config/target.js';
 import { isProductionMode } from '../config/production-target.js';
 import { assertMigrationEnv, migrationEnv } from '../config/migration.env.js';
@@ -90,14 +91,17 @@ export const assertSource = (source, database = migrationEnv.mysql.database, env
 
 /** Every legacy row the migration reads. SELECT only, through the read-only pool. */
 export const extractAll = async () => {
-  const plans = await extractWorkoutPlans();
+  // Optional batch scope (MIGRATION_PLAN_SCOPE_ALLOWLIST): whole users only.
+  const scope = planScopeUserIds();
+  const { plans, planIds, narrowed } = scopePlans(await extractWorkoutPlans(), 'workout_plan_id', scope);
+  const scoped = (rows) => byPlan(rows, 'workout_plan_id', planIds, narrowed);
   const personIds = [...new Set(plans.flatMap((p) => [Number(p.user_id), Number(p.created_by)]))];
   return {
     plans,
-    categories: await extractPlanCategories(),
-    dangling: await extractDanglingCategoryLinks(),
-    exercises: await extractPlanExercises(),
-    dateRows: await extractWorkoutPlanDates(),
+    categories: scoped(await extractPlanCategories()),
+    dangling: scoped(await extractDanglingCategoryLinks()),
+    exercises: scoped(await extractPlanExercises()),
+    dateRows: scoped(await extractWorkoutPlanDates()),
     legacyUsers: await extractLegacyUsers(personIds),
     legacyCoaches: await extractLegacyCoaches(),
   };

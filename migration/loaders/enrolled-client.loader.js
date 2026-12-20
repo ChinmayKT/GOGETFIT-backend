@@ -421,7 +421,14 @@ export const rerunProtection = (current, next) => {
   if (current.updatedBy) return 'edited in the app (updatedBy set)';
   const migratedAt = current.migration?.migratedAt ? new Date(current.migration.migratedAt).getTime() : null;
   const updatedAt = current.updatedAt ? new Date(current.updatedAt).getTime() : null;
-  if (migratedAt !== null && updatedAt !== null && updatedAt - migratedAt > EDIT_TOLERANCE_MS) {
+  // MIGRATION_ENROLLMENT_RESYNC_IDS: owner-approved legacy enrollment ids whose
+  // updatedAt bump is known to come from migration tooling (link-legacy-coaches
+  // before it moved migratedAt too), not from the app. Only this heuristic is
+  // skipped; the startedAt / stoppedAt / updatedBy guards above still hold.
+  const resync = new Set(String(process.env.MIGRATION_ENROLLMENT_RESYNC_IDS ?? '').split(',').map((s) => Number(s.trim())).filter(Boolean));
+  if (resync.has(Number(current.legacy?.enrollmentId))) {
+    // fall through to the data checks below
+  } else if (migratedAt !== null && updatedAt !== null && updatedAt - migratedAt > EDIT_TOLERANCE_MS) {
     return 'changed in the app after migration (updatedAt after migratedAt)';
   }
   if (current.hasStarted && !next.hasStarted) return 'legacy row would un-start a started plan';
