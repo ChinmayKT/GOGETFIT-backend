@@ -11,7 +11,7 @@
  * or prompted for - never from an argument, which would leak it into the
  * process list and the shell history.
  */
-import 'dotenv/config';
+import '../src/config/load-env.js';
 import readline from 'node:readline';
 
 import mongoose from 'mongoose';

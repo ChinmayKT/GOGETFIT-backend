@@ -76,6 +76,8 @@ export const loadWorkoutMedia = async (
     /** Which slots to copy. Thumbnails alone are a few MB; videos are ~1 GB. */
     slots = MEDIA_SLOTS,
     replace = false,
+    /** Where files are written; defaults to the app's driver (see migration/config/media-storage.js). */
+    storage = getStorage(),
   } = {},
 ) => {
   const everything = workoutIds === 'all';
@@ -98,6 +100,8 @@ export const loadWorkoutMedia = async (
     unreachable: [],
     invalid: [],
     errors: [],
+    /** Media was stored by someone else between our read and our write: left untouched. */
+    changedDuringRun: [],
     bytesTransferred: 0,
   };
 
@@ -109,8 +113,6 @@ export const loadWorkoutMedia = async (
     { _id: 1, name: 1, legacy: 1, video: 1, thumbnail: 1 },
   ).lean();
   const docByLegacyId = new Map(docs.map((d) => [d.legacy.workoutId, d]));
-
-  const storage = getStorage();
 
   // Sorted, so the run is reproducible down to the order files are written.
   for (const legacyId of [...wanted].sort((a, b) => a - b)) {
@@ -175,10 +177,18 @@ export const loadWorkoutMedia = async (
         });
         const media = { url: storedUrl, storageKey: storage.keyFor(storedUrl) };
 
-        await Workout.collection.updateOne({ _id: doc._id }, { $set: { [slot]: media, updatedAt: new Date() } });
+        // Without `replace`, the write only lands while the slot is still empty,
+        // so media an admin uploads during the run is never overwritten.
+        const filter = replace ? { _id: doc._id } : { _id: doc._id, [slot]: null };
+        const result = await Workout.collection.updateOne(filter, { $set: { [slot]: media, updatedAt: new Date() } });
+        if (result.matchedCount !== 1) {
+          summary.changedDuringRun.push({ workoutId: legacyId, slot, reason: `${slot} was stored for this workout during the run; left untouched` });
+          entry[slot] = 'changed during run - left untouched';
+          continue;
+        }
 
         // A file this system stored before for the same slot is now orphaned.
-        if (doc[slot]?.storageKey && doc[slot].url !== storedUrl) {
+        if (replace && doc[slot]?.storageKey && doc[slot].url !== storedUrl) {
           await storage.remove(doc[slot].url).catch(() => {});
         }
 

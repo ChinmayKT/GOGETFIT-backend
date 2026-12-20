@@ -1,4 +1,7 @@
-import 'dotenv/config';
+import path from 'node:path';
+
+// Loads .env or .env.production (see load-env.js) before any value is read.
+import { BACKEND_ROOT } from './load-env.js';
 
 const bool = (value, fallback) => {
   if (value === undefined || value === '') return fallback;
@@ -10,10 +13,21 @@ const int = (value, fallback) => {
   return Number.isNaN(parsed) ? fallback : parsed;
 };
 
+/**
+ * What server.listen() receives. A number is a TCP port; anything else is kept
+ * as-is because IIS/iisnode (Plesk on Windows) hands the app a named pipe such
+ * as \\.\pipe\<id> in PORT and only forwards requests to that pipe.
+ */
+export const resolvePort = (value, fallback = 3000) => {
+  const raw = (value ?? '').trim();
+  if (!raw) return fallback;
+  return /^\d+$/.test(raw) ? Number(raw) : raw;
+};
+
 export const env = {
   nodeEnv: process.env.NODE_ENV || 'development',
   isProduction: process.env.NODE_ENV === 'production',
-  port: int(process.env.PORT, 3000),
+  port: resolvePort(process.env.PORT),
 
   mongoUri: process.env.MONGODB_URI,
 
@@ -60,7 +74,9 @@ export const env = {
   storage: {
     // Only the local-filesystem driver exists; see src/services/storage.
     driver: process.env.STORAGE_DRIVER || 'local',
-    localRoot: process.env.STORAGE_LOCAL_ROOT || 'uploads',
+    // Resolved against the backend folder, not the working directory: iisnode
+    // (Plesk on Windows) starts the app with src\ as its working directory.
+    localRoot: path.resolve(BACKEND_ROOT, process.env.STORAGE_LOCAL_ROOT || 'uploads'),
     publicPath: process.env.STORAGE_PUBLIC_PATH || '/uploads',
     // Absolute base the app prefixes onto stored file URLs. On the Android
     // emulator the host is reachable at 10.0.2.2, so this is configurable.

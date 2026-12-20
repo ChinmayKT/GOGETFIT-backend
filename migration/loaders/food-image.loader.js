@@ -75,6 +75,8 @@ export const loadFoodImages = async (
     adminId = null,
     /** Fetch and store even where the Food already points at an image. */
     replace = false,
+    /** Where files are written; defaults to the app's driver (see migration/config/media-storage.js). */
+    storage = getStorage(),
   } = {},
 ) => {
   const summary = {
@@ -84,6 +86,8 @@ export const loadFoodImages = async (
     toStore: 0,
     stored: 0,
     replacedLinks: 0,
+    /** An image was stored by someone else between our read and our write: left untouched. */
+    changedDuringRun: [],
     skippedUnreachable: [],
     skippedInvalid: [],
     skippedTooLarge: [],
@@ -99,8 +103,6 @@ export const loadFoodImages = async (
     { _id: 1, image: 1, legacy: 1 },
   ).lean();
   const byLegacyId = new Map(docs.map((doc) => [doc.legacy.foodId, doc]));
-
-  const storage = getStorage();
 
   await inLanes(rows, Math.max(1, concurrency), async (row) => {
     const foodId = Number(row.food_id);
@@ -159,12 +161,17 @@ export const loadFoodImages = async (
       });
       const image = { url: storedUrl, storageKey: storage.keyFor(storedUrl) };
 
+      // Without `replace`, the write only lands while the food still has no
+      // stored image, so an admin upload made during the run is never overwritten.
+      const filter = replace ? { _id: doc._id } : { _id: doc._id, 'image.storageKey': { $exists: false } };
       const result = await Food.collection.updateOne(
-        { _id: doc._id },
+        filter,
         { $set: { image, updatedAt: new Date(), ...(adminId ? { updatedBy: adminId } : {}) } },
       );
 
-      if (result.matchedCount === 1) {
+      if (result.matchedCount === 0) {
+        summary.changedDuringRun.push({ ...ref, reason: 'an image was stored for this food during the run; left untouched' });
+      } else if (result.matchedCount === 1) {
         summary.stored += 1;
         summary.toStore += 1;
         if (doc.image?.url && !isStored(doc.image)) summary.replacedLinks += 1;

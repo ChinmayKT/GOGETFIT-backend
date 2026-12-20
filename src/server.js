@@ -1,6 +1,9 @@
 import http from 'node:http';
 
-// First: the MongoDB logging plugin must be registered before any model compiles.
+// First of all: load .env / .env.production so every later module sees it.
+import './config/load-env.js';
+
+// Then: the MongoDB logging plugin must be registered before any model compiles.
 import './logging/register.js';
 
 import env, { assertRuntimeEnv } from './config/env.js';

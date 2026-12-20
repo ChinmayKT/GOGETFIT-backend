@@ -159,17 +159,25 @@ export const describeTargets = (env = process.env) => {
 export const assertProductionMediaStorage = (env = process.env, argv = process.argv.slice(2)) => {
   if (!isProductionMode(env)) return [];
   const problems = [];
-  const base = String(env.STORAGE_PUBLIC_BASE_URL ?? '');
-  let host = '';
-  try {
-    const url = new URL(base);
-    host = url.hostname;
-    if (url.protocol !== 'https:') problems.push(`STORAGE_PUBLIC_BASE_URL "${base}" is not https`);
-  } catch {
-    problems.push(`STORAGE_PUBLIC_BASE_URL "${base}" is not a URL`);
-  }
-  if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
-    problems.push(`STORAGE_PUBLIC_BASE_URL host "${host}" is private/emulator, not reachable by members`);
+  // --relative-media-urls (migration/config/media-storage.js) writes no host into
+  // any document, so only the public-URL checks are moot for it; the
+  // production-host check below still applies.
+  const relative = argv.includes('--relative-media-urls');
+  if (!relative) {
+    const base = String(env.STORAGE_PUBLIC_BASE_URL ?? '');
+    let host = '';
+    try {
+      const url = new URL(base);
+      host = url.hostname;
+      if (url.protocol !== 'https:') problems.push(`STORAGE_PUBLIC_BASE_URL "${base}" is not https`);
+    } catch {
+      problems.push(`STORAGE_PUBLIC_BASE_URL "${base}" is not a URL`);
+    }
+    if (/^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.)/.test(host)) {
+      problems.push(`STORAGE_PUBLIC_BASE_URL host "${host}" is private/emulator, not reachable by members`);
+    }
+  } else if ((env.STORAGE_DRIVER ?? 'local') !== 'local') {
+    problems.push('--relative-media-urls needs STORAGE_DRIVER=local');
   }
   if ((env.STORAGE_DRIVER ?? 'local') === 'local' && env.MIGRATION_MEDIA_ON_PRODUCTION_HOST !== 'true') {
     problems.push('STORAGE_DRIVER=local writes files to THIS machine; run media stages on the production backend host and set MIGRATION_MEDIA_ON_PRODUCTION_HOST=true');

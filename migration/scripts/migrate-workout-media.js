@@ -27,6 +27,7 @@ import logger from '../../src/config/logger.js';
 import Workout from '../../src/models/workout.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { migrationMediaStorage, wantsRelativeMediaUrls } from '../config/media-storage.js';
 import { assertProductionMediaStorage } from '../config/production-target.js';
 import { extractWorkouts } from '../extractors/workout.extractor.js';
 import {
@@ -45,13 +46,15 @@ export const runWorkoutMediaMigration = async ({
   workoutIds = DEFAULT_MEDIA_SAMPLE,
   slots = MEDIA_SLOTS,
   replace = false,
+  relativeUrls = false,
 } = {}) => {
   const dryRun = !apply;
+  const storage = migrationMediaStorage({ relative: relativeUrls });
   const id = runId ?? `workout-media-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
   logger.info(`Workout media sample (${dryRun ? 'DRY RUN' : 'APPLY'}) from ${describeMysqlTarget()} [read-only]`);
 
   const rows = await extractWorkouts();
-  const s = await loadWorkoutMedia(rows, { dryRun, workoutIds, slots, replace });
+  const s = await loadWorkoutMedia(rows, { dryRun, workoutIds, slots, replace, storage });
   const verify = await verifyWorkoutMedia({ sample: workoutIds });
 
   logger.info(
@@ -62,6 +65,7 @@ export const runWorkoutMediaMigration = async ({
       `run id                     : ${id}`,
       `media source               : ${migrationEnv.legacyWorkoutMediaBaseUrl}{Video,Thumbnail}/`,
       `storage driver             : ${env.storage.driver} → ${env.storage.localRoot}/workouts`,
+      `stored URLs                : ${relativeUrls ? `root-relative (${env.storage.publicPath}/workouts/…), no host` : `${env.storage.publicBaseUrl}${env.storage.publicPath}/workouts/…`}`,
       `limits                     : video ${mb(env.storage.maxVideoUploadBytes)} · image ${mb(env.storage.maxUploadBytes)}`,
       `scope                      : ${s.sample === 'all' ? `ALL ${s.requested} migrated workouts` : `legacy workout ids ${s.sample.join(', ')} (fixed in source)`}`,
       `slots                      : ${s.slots.join(', ')}${s.slots.includes('video') ? '' : '  (videos deliberately not copied)'}`,
@@ -87,6 +91,7 @@ export const runWorkoutMediaMigration = async ({
       `invalid bytes              : ${s.invalid.length}${s.invalid.length ? ' — ' + s.invalid.map((u) => `${u.workoutId}/${u.slot} ${u.reason}`).join(', ') : ''}`,
       `not migrated               : ${s.notMigrated.length}`,
       `not in the legacy table    : ${s.notInLegacy.length ? s.notInLegacy.join(', ') : 'none'}`,
+      `changed during run (kept) : ${s.changedDuringRun.length}`,
       `errors                     : ${s.errors.length}${s.errors.length ? ' — ' + s.errors.map((e) => `${e.workoutId}/${e.slot} ${e.reason}`).join(', ') : ''}`,
       '',
       '── verification (independent re-read of MongoDB) ──',
@@ -109,6 +114,7 @@ export const runWorkoutMediaMigration = async ({
     runId: id,
     dryRun,
     replace,
+    relativeUrls,
     source: migrationEnv.source,
     mediaBaseUrl: migrationEnv.legacyWorkoutMediaBaseUrl,
     sample: s.sample,
@@ -126,6 +132,7 @@ const isEntryPoint = process.argv[1] && process.argv[1].endsWith('migrate-workou
 if (isEntryPoint) {
   const apply = process.argv.includes('--apply');
   const replace = process.argv.includes('--replace');
+  const relativeUrls = wantsRelativeMediaUrls();
 
   // An explicit sample overrides the fixed one; the default never varies.
   const arg = process.argv.find((a) => a.startsWith('--workouts='));
@@ -148,7 +155,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => (assertMigrationEnv(), assertProductionMediaStorage()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => runWorkoutMediaMigration({ apply, workoutIds, slots, replace }))
+    .then(() => runWorkoutMediaMigration({ apply, workoutIds, slots, replace, relativeUrls }))
     .catch((error) => {
       logger.error(`Workout media migration failed: ${error.message}`);
       process.exitCode = 1;

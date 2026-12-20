@@ -28,6 +28,7 @@ import logger from '../../src/config/logger.js';
 import Food from '../../src/models/food.model.js';
 import { closePool } from '../config/mariadb.js';
 import { assertMigrationEnv, describeMysqlTarget, migrationEnv } from '../config/migration.env.js';
+import { migrationMediaStorage, wantsRelativeMediaUrls } from '../config/media-storage.js';
 import { assertProductionMediaStorage } from '../config/production-target.js';
 import { countFoodsWithoutImageName, extractFoodImageNames } from '../extractors/food-image.extractor.js';
 import { loadFoodImages, verifyFoodImages } from '../loaders/food-image.loader.js';
@@ -49,8 +50,10 @@ export const runFoodImageMigration = async ({
   runId = null,
   maxBytes = env.storage.maxUploadBytes,
   replace = false,
+  relativeUrls = false,
 } = {}) => {
   const dryRun = !apply;
+  const storage = migrationMediaStorage({ relative: relativeUrls });
   const id = runId ?? `food-images-${new Date().toISOString().replace(/[:.]/g, '-')}-${randomUUID().slice(0, 6)}`;
   logger.info(`Food image migration (${dryRun ? 'DRY RUN' : 'APPLY'}) from ${describeMysqlTarget()} [read-only]`);
   logger.info(`image source: ${migrationEnv.legacyImageBaseUrl}`);
@@ -59,7 +62,7 @@ export const runFoodImageMigration = async ({
   const withoutName = await countFoodsWithoutImageName();
   const before = await Food.countDocuments({ 'image.storageKey': { $exists: true, $ne: null } });
 
-  const s = await loadFoodImages(rows, { dryRun, maxBytes, replace });
+  const s = await loadFoodImages(rows, { dryRun, maxBytes, replace, storage });
   const verify = await verifyFoodImages();
 
   const typeLine = Object.entries(s.byType)
@@ -76,6 +79,7 @@ export const runFoodImageMigration = async ({
       `legacy database            : ${migrationEnv.mysql.database} (${migrationEnv.foodTable})`,
       `image source               : ${migrationEnv.legacyImageBaseUrl}`,
       `storage driver             : ${env.storage.driver} → ${env.storage.localRoot}/foods (served at ${env.storage.publicPath}/foods)`,
+      `stored URLs                : ${relativeUrls ? `root-relative (${env.storage.publicPath}/foods/…), no host` : `${env.storage.publicBaseUrl}${env.storage.publicPath}/foods/…`}`,
       `size limit                 : ${mb(maxBytes)}${maxBytes === env.storage.maxUploadBytes ? ' (the app upload limit)' : ` (--max-bytes override; the app limit is ${mb(env.storage.maxUploadBytes)})`}`,
       '',
       '── source ──',
@@ -90,6 +94,7 @@ export const runFoodImageMigration = async ({
       `unreachable (HTTP error)    : ${s.skippedUnreachable.length}`,
       `not a valid image           : ${s.skippedInvalid.length}`,
       `over the size limit         : ${s.skippedTooLarge.length}`,
+      `changed during run (kept)   : ${s.changedDuringRun.length}`,
       `errors                      : ${s.errors.length}`,
       `${dryRun ? 'bytes to transfer           ' : 'bytes transferred           '}: ${mb(s.bytesTransferred)} (largest ${mb(s.largestBytes)})`,
       `types                       : ${typeLine || '-'}`,
@@ -117,6 +122,7 @@ export const runFoodImageMigration = async ({
     runId: id,
     dryRun,
     replace,
+    relativeUrls,
     source: migrationEnv.source,
     database: migrationEnv.mysql.database,
     imageBaseUrl: migrationEnv.legacyImageBaseUrl,
@@ -136,6 +142,7 @@ const isEntryPoint = process.argv[1] && process.argv[1].endsWith('migrate-food-i
 if (isEntryPoint) {
   const apply = process.argv.includes('--apply');
   const replace = process.argv.includes('--replace');
+  const relativeUrls = wantsRelativeMediaUrls();
 
   /**
    * Migration-only size ceiling: some legacy pictures are far larger than the
@@ -151,7 +158,7 @@ if (isEntryPoint) {
   Promise.resolve()
     .then(() => (assertMigrationEnv(), assertProductionMediaStorage()))
     .then(() => mongoose.connect(process.env.MONGODB_URI))
-    .then(() => runFoodImageMigration({ apply, replace, ...(maxBytes ? { maxBytes } : {}) }))
+    .then(() => runFoodImageMigration({ apply, replace, relativeUrls, ...(maxBytes ? { maxBytes } : {}) }))
     .catch((error) => {
       logger.error(`Food image migration failed: ${error.message}`);
       process.exitCode = 1;
