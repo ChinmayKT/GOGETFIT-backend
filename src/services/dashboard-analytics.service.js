@@ -1,6 +1,6 @@
 import env from '../config/env.js';
 import User from '../models/user.model.js';
-import { EnrolledClient, enrollmentLifecycle } from '../models/enrolled-client.model.js';
+import { EnrolledClient, enrollmentLifecycle, enrollmentSeats } from '../models/enrolled-client.model.js';
 import { businessDayOf } from '../utils/business-date.js';
 
 /**
@@ -103,7 +103,7 @@ export const computeDashboardAnalytics = ({ totalUsers = 0, signupsByMonth = {},
   const enrollmentsByMonth = Object.fromEntries(window.map((m) => [m, 0]));
   for (const e of enrollments) {
     const m = monthOf(purchaseDate(e));
-    if (inWindow.has(m)) enrollmentsByMonth[m] += 1;
+    if (inWindow.has(m)) enrollmentsByMonth[m] += enrollmentSeats(e); // As totalEnrollments: seats.
   }
 
   const revenueByMonth = Object.fromEntries(window.map((m) => [m, { revenue: 0, payments: 0 }]));
@@ -121,7 +121,8 @@ export const computeDashboardAnalytics = ({ totalUsers = 0, signupsByMonth = {},
     kpis: {
       totalAppUsers: totalUsers,
       totalClients: new Set(enrollments.map((e) => String(e.userId))).size,
-      totalEnrollments: enrollments.length,
+      // In seats, as the coach's count: a 4-person purchase is 4 enrollments.
+      totalEnrollments: enrollments.reduce((n, e) => n + enrollmentSeats(e), 0),
       activePlans: statusCounts.active,
       overallRevenue: revenueByCurrency.INR ?? 0,
       revenueByCurrency,
@@ -143,7 +144,7 @@ export const getDashboardAnalytics = async ({ now = new Date(), months = DEFAULT
     EnrolledClient.find(
       { isDeleted: { $ne: true } },
       {
-        userId: 1, enrollDate: 1, createdAt: 1, isDeleted: 1, stoppedAt: 1, hasStarted: 1, startDate: 1, endDate: 1,
+        userId: 1, enrollDate: 1, createdAt: 1, isDeleted: 1, stoppedAt: 1, hasStarted: 1, startDate: 1, endDate: 1, capacitySeats: 1,
         'payment.status': 1, 'payment.amount': 1, 'payment.currency': 1, 'payment.paidAt': 1,
       },
     ).lean(),

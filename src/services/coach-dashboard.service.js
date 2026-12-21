@@ -4,6 +4,7 @@ import env from '../config/env.js';
 import Coach from '../models/coach.model.js';
 import DailyUpdate from '../models/daily-update.model.js';
 import EnrolledClient, {
+  ENROLLMENT_SEATS_EXPR,
   currentEnrollmentOf,
   enrollmentLifecycle,
   enrollmentStatus,
@@ -35,7 +36,9 @@ const toImageRef = (image) =>
  * buildMatch, the query form of enrollmentStatus):
  *
  *   totalEnrollments - every non-deleted enrollment with the coach: started,
- *                      not started and ended alike (each coaching cycle counts).
+ *                      not started and ended alike (each coaching cycle counts),
+ *                      counted in seats: a 4-person purchase counts 4 at once,
+ *                      and its members, added later with 0 seats, add nothing.
  *   uniqueClients    - distinct members among those enrollments.
  *   activeClients    - status 'active': started, end date not passed.
  *   pendingClients   - status 'not_started' (bought, not started), excluding
@@ -47,8 +50,8 @@ export const countCoachEnrollments = async (coachId, now = new Date()) => {
   const notDeleted = { ...buildMatch({ coachId: id }, now), isDeleted: { $ne: true } };
   const notEnded = { $or: [{ endDate: null }, { endDate: { $gte: notEndedCutoff(now) } }] };
 
-  const [totalEnrollments, clientIds, activeClients, pendingClients, endedClients] = await Promise.all([
-    EnrolledClient.countDocuments(notDeleted),
+  const [seatRows, clientIds, activeClients, pendingClients, endedClients] = await Promise.all([
+    EnrolledClient.aggregate([{ $match: notDeleted }, { $group: { _id: null, seats: { $sum: ENROLLMENT_SEATS_EXPR } } }]),
     EnrolledClient.distinct('userId', notDeleted),
     EnrolledClient.countDocuments(buildMatch({ coachId: id, status: 'active' }, now)),
     EnrolledClient.countDocuments({ ...buildMatch({ coachId: id, status: 'not_started' }, now), ...notEnded }),
@@ -57,7 +60,7 @@ export const countCoachEnrollments = async (coachId, now = new Date()) => {
   ]);
 
   return {
-    totalEnrollments,
+    totalEnrollments: seatRows[0]?.seats ?? 0,
     uniqueClients: clientIds.length,
     activeClients,
     pendingClients,

@@ -226,6 +226,36 @@ const enrolledClientSchema = new mongoose.Schema(
      */
     capacityAccountingMonth: { type: String, default: undefined, match: /^\d{4}-\d{2}$/ },
 
+    /**
+     * Coach capacity seats this booking holds: the plan's personsAllowed at the
+     * time it was bought (a 4-person plan holds 4), so a later edit to the plan
+     * never changes an old booking. Absent on enrollments older than this field,
+     * and never backfilled: those count as 1. Members an admin adds to a group
+     * purchase store 0, because the purchase already holds their seats. See
+     * coach-capacity.service.js.
+     */
+    capacitySeats: {
+      type: Number,
+      default: undefined,
+      min: 0,
+      validate: { validator: Number.isSafeInteger, message: 'capacitySeats must be a whole number' },
+    },
+
+    /**
+     * Set only on a member an admin added to someone else's group purchase: the
+     * purchaser's enrollment. Such a row has no payment (the purchase paid) and
+     * 0 capacitySeats. Who is in a group, and how many seats are left, is always
+     * read from these rows - see group-enrollment.service.js.
+     */
+    groupPurchaseId: { type: mongoose.Schema.Types.ObjectId, ref: 'EnrolledClient', default: undefined },
+    /** The portal's id for the submission that added this member, so a retry adds nobody twice. */
+    groupRequestId: { type: String, default: undefined },
+    /**
+     * On a group purchase: bumped by every assignment, inside its transaction, so
+     * two admins assigning at once conflict and run one after the other. Not a count.
+     */
+    groupAssignmentSeq: { type: Number, default: undefined },
+
     legacy: { type: legacySchema, default: undefined },
     migration: { type: migrationSchema, default: () => ({}) },
 
@@ -272,10 +302,26 @@ enrolledClientSchema.index(
   { name: 'enrolled_coach_capacity_month' },
 );
 enrolledClientSchema.index({ planId: 1 }, { name: 'enrolled_plan' });
+/** A group purchase's members, and the guarantee that nobody is in one group twice. */
+enrolledClientSchema.index(
+  { groupPurchaseId: 1, userId: 1 },
+  { unique: true, name: 'uniq_group_member', partialFilterExpression: { groupPurchaseId: { $exists: true }, isDeleted: false } },
+);
 /** The default list ordering, and the window the legacy "active" rule tests. */
 enrolledClientSchema.index({ endDate: -1 }, { name: 'enrolled_enddate' });
 /** Transaction lookup: the admin list's search box, and the legacy join key. */
 enrolledClientSchema.index({ 'payment.transactionId': 1 }, { name: 'enrolled_transaction' });
+
+/**
+ * The seats an enrollment holds in its coach's capacity and enrollment count:
+ * its capacitySeats, 1 on rows older than that field. A 4-person purchase
+ * counts 4 at once; members added to it later store 0, so the total never
+ * changes when they are assigned and nothing is counted twice.
+ */
+export const enrollmentSeats = (doc) => (Number.isSafeInteger(doc?.capacitySeats) ? doc.capacitySeats : 1);
+
+/** enrollmentSeats inside an aggregation. */
+export const ENROLLMENT_SEATS_EXPR = { $ifNull: ['$capacitySeats', 1] };
 
 /**
  * THE plan lifecycle of one enrollment on [now]'s business day - the single

@@ -10,7 +10,7 @@ import { now as clockNow } from '../utils/clock.js';
 import { getCouponStatus } from '../utils/coupon-status.js';
 import { ERROR_CODES, badRequest, notFound } from '../utils/errors.js';
 import { businessDayOf } from '../utils/business-date.js';
-import { consumeSlot, prepareBooking } from './coach-capacity.service.js';
+import { consumeSlots, prepareBooking, seatsForPlan } from './coach-capacity.service.js';
 import { assertNoOverlappingPlan, ensureMemberLock, lockMemberPlans } from './plan-lifecycle.service.js';
 import { traced } from '../logging/index.js';
 
@@ -183,6 +183,8 @@ export const toListRow = (doc, now = new Date()) => ({
   paymentMethod: doc.payment?.method ?? null,
   /** A manual payment's receipt / UTR / bank reference. */
   paymentReference: doc.payment?.referenceId ?? null,
+  /** The purchase that covers this member (added to a group plan), else null. */
+  groupPurchaseId: doc.groupPurchaseId ? String(doc.groupPurchaseId) : null,
 });
 
 /** The detail view: the list row plus everything else the purchase recorded. */
@@ -459,12 +461,16 @@ const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
 
       pricing = priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
 
-      const capacityAccountingMonth = await consumeSlot(
-        coach._id,
-        at,
-        session,
-        "This coach has no monthly slots left this month. Increase the coach's Monthly Slots to enroll this client.",
-      );
+      // Recording a purchase holds the plan's whole group, exactly as the
+      // member's own purchase does.
+      const capacitySeats = seatsForPlan(plan);
+      const capacityAccountingMonth = await consumeSlots(coach._id, at, session, {
+        seats: capacitySeats,
+        refusal: (remaining) =>
+          remaining === 0
+            ? "This coach has no monthly slots left this month. Increase the coach's Monthly Slots to enroll this client."
+            : `This coach has only ${remaining} monthly slot${remaining === 1 ? '' : 's'} left this month, and this ${capacitySeats}-person plan needs ${capacitySeats}. Increase the coach's Monthly Slots to enroll this client.`,
+      });
 
       const [doc] = await EnrolledClient.create(
         [
@@ -475,6 +481,7 @@ const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
             couponId: coupon?._id ?? null,
             enrollDate: input.enrollDate,
             capacityAccountingMonth,
+            capacitySeats,
             startDate: input.startDate,
             endDate: input.endDate,
             // A plan is started once it has a start date - as the legacy start call did.

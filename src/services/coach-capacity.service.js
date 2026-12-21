@@ -3,7 +3,7 @@ import mongoose from 'mongoose';
 import env from '../config/env.js';
 import Coach from '../models/coach.model.js';
 import CoachMonthlyCapacity from '../models/coach-monthly-capacity.model.js';
-import EnrolledClient from '../models/enrolled-client.model.js';
+import EnrolledClient, { ENROLLMENT_SEATS_EXPR as SEATS } from '../models/enrolled-client.model.js';
 import { addCalendarDays, businessDayOf, startOfBusinessDay } from '../utils/business-date.js';
 import { ERROR_CODES, conflict } from '../utils/errors.js';
 
@@ -17,6 +17,9 @@ import { ERROR_CODES, conflict } from '../utils/errors.js';
  *     `enrolledclients` by coach and `capacityAccountingMonth`, the month it was
  *     created in. Enrollments older than that field count by `enrollDate` and are
  *     never rewritten. There is no counter to reconcile.
+ *   - Capacity is counted in seats: each enrollment holds `capacitySeats` (the
+ *     plan's personsAllowed when bought, so a 4-person plan holds 4). Enrollments
+ *     older than that field hold 1.
  *   - The month and the day are worked out from the clock in the business
  *     timezone, so a new month or day starts by itself: there is no reset job
  *     that could run twice, or not at all.
@@ -64,6 +67,16 @@ export const releaseState = ({ capacity, confirmed, bookedToday }) => {
 
 export const monthOfDay = (day) => day.slice(0, 7);
 
+/**
+ * Seats a booking of [plan] holds: its personsAllowed, and at least 1 (a legacy
+ * plan may carry 0 or a bad value; the validator allows 1-20 for new ones).
+ */
+export const seatsForPlan = (plan) => {
+  const persons = plan?.personsAllowed;
+  return Number.isSafeInteger(persons) && persons >= 1 ? persons : 1;
+};
+
+
 /** The month after [month] (YYYY-MM); December rolls into January. */
 export const nextMonth = (month) => {
   const [year, m] = month.split('-').map(Number);
@@ -85,7 +98,7 @@ const accountedIn = (month) => ({
 });
 
 /**
- * Confirmed bookings this month and today, per coach, in one query. "Today" still
+ * Confirmed seats this month and today, per coach, in one query. "Today" still
  * goes by enrollDate: a late-recorded payment uses a monthly slot, but it was not
  * sold from today's batch.
  */
@@ -97,9 +110,9 @@ const countBookings = async (coachIds, day) => {
     {
       $group: {
         _id: '$coachId',
-        confirmed: { $sum: 1 },
+        confirmed: { $sum: SEATS },
         bookedToday: {
-          $sum: { $cond: [{ $and: [{ $gte: ['$enrollDate', dayStart] }, { $lt: ['$enrollDate', dayEnd] }] }, 1, 0] },
+          $sum: { $cond: [{ $and: [{ $gte: ['$enrollDate', dayStart] }, { $lt: ['$enrollDate', dayEnd] }] }, SEATS, 0] },
         },
       },
     },
@@ -129,10 +142,28 @@ export const memberAvailability = async (coachDocs, at = new Date()) => {
 const FULLY_BOOKED_MESSAGE = 'This coach is fully booked for this month. Please contact GoGetFit Support.';
 const fullyBooked = (message = FULLY_BOOKED_MESSAGE) => conflict(ERROR_CODES.COACH_FULLY_BOOKED, message);
 
-/** Refuses a coach with no slots left. A courtesy check: consumeSlot is what enforces. */
-export const assertCoachHasSlots = async (coachDoc, at = new Date()) => {
-  const availability = await memberAvailability([coachDoc], at);
-  if (availability.get(String(coachDoc._id)).slotStatus === CAPACITY_STATUS.FULLY_BOOKED) throw fullyBooked();
+/**
+ * The member's refusal when some slots are left, but fewer than a group plan
+ * needs. Same code as fully booked, so every app version already handles it.
+ */
+const notEnoughSlots = (remaining, seats) =>
+  fullyBooked(
+    `This coach has only ${remaining} slot${remaining === 1 ? '' : 's'} left this month, and this ${seats}-person plan needs ${seats}. Please contact GoGetFit Support.`,
+  );
+
+/**
+ * Refuses a coach without [seats] slots left this month. A courtesy check:
+ * consumeSlots is what enforces.
+ */
+export const assertCoachHasSlots = async (coachDoc, at = new Date(), seats = 1) => {
+  const counts = (await countBookings([coachDoc._id], businessDayOf(at))).get(String(coachDoc._id));
+  const state = releaseState({
+    capacity: coachDoc.profile?.monthlySlots,
+    confirmed: counts?.confirmed ?? 0,
+    bookedToday: counts?.bookedToday ?? 0,
+  });
+  if (state.status === CAPACITY_STATUS.FULLY_BOOKED) throw fullyBooked();
+  if (state.remainingCapacity !== null && state.remainingCapacity < seats) throw notEnoughSlots(state.remainingCapacity, seats);
 };
 
 /**
@@ -153,7 +184,7 @@ export const ensureMonthRecord = async (coachId, month, capacity, adminId = null
   }
 };
 
-/** Call before starting a booking transaction, then consumeSlot inside it. */
+/** Call before starting a booking transaction, then consumeSlots inside it. */
 export const prepareBooking = async (coachId, at) => {
   const coach = await Coach.findById(coachId, { 'profile.monthlySlots': 1 }).lean();
   const capacity = coach?.profile?.monthlySlots;
@@ -162,22 +193,30 @@ export const prepareBooking = async (coachId, at) => {
 };
 
 /**
- * Claims one slot, inside the transaction that creates the enrollment, so a
- * failed or duplicate booking claims nothing.
+ * Claims [seats] slots (a plan's personsAllowed, see seatsForPlan), inside the
+ * transaction that creates the enrollment, so a failed or duplicate booking
+ * claims nothing and a group booking is never partly claimed.
  *
  * The bump is what makes this safe. Two bookings both write this document, so
  * MongoDB aborts one with a transient write conflict and `withTransaction`
  * retries it on a fresh snapshot, where it counts the other's enrollment. That
  * also serialises a booking against an admin changing the capacity.
  *
- * Call this BEFORE inserting the enrollment: the count must not include it.
- * [refusal] replaces the customer's message when an admin is the one booking.
+ * Call this BEFORE inserting the enrollment: the count must not include it, and
+ * the enrollment must store the same [seats] as its `capacitySeats`.
+ * [refusal] replaces the customer's message when an admin is the one booking:
+ * refusal(remaining) gives the text.
+ *
+ * Only the month is enforced. The daily release (9, then 3) is what members are
+ * shown: enforcing it would make a plan for 4 or more unbuyable once the first
+ * 9 of the day are gone, since later batches hold only 3.
  *
  * Returns the month to store as the enrollment's `capacityAccountingMonth`,
  * including for a coach with no allocation, so that bookings taken before one is
  * set still count against it.
  */
-export const consumeSlot = async (coachId, at, session, refusal = undefined) => {
+export const consumeSlots = async (coachId, at, session, { seats = 1, refusal = undefined } = {}) => {
+  if (!Number.isSafeInteger(seats) || seats < 1) throw new Error(`consumeSlots: seats must be a positive whole number, got ${seats}`);
   const month = monthOfDay(businessDayOf(at));
   const record = await CoachMonthlyCapacity.findOneAndUpdate(
     { coachId, month },
@@ -186,8 +225,15 @@ export const consumeSlot = async (coachId, at, session, refusal = undefined) => 
   ).lean();
   if (!record) return month; // No allocation has ever been set for this coach.
 
-  const confirmed = await EnrolledClient.countDocuments({ coachId, ...accountedIn(month) }).session(session);
-  if (confirmed >= record.capacity) throw fullyBooked(refusal);
+  const [row] = await EnrolledClient.aggregate([
+    { $match: { coachId: new mongoose.Types.ObjectId(String(coachId)), ...accountedIn(month) } },
+    { $group: { _id: null, seats: { $sum: SEATS } } },
+  ]).session(session);
+  const remaining = Math.max(0, record.capacity - (row?.seats ?? 0));
+  if (seats > remaining) {
+    if (refusal) throw fullyBooked(refusal(remaining));
+    throw remaining === 0 ? fullyBooked() : notEnoughSlots(remaining, seats);
+  }
   return month;
 };
 
@@ -222,7 +268,7 @@ export const getCoachCapacity = async (coachId, at = new Date()) => {
             { $dateToString: { date: '$enrollDate', format: '%Y-%m', timezone: env.businessTimezone } },
           ],
         },
-        confirmed: { $sum: 1 },
+        confirmed: { $sum: SEATS },
       },
     },
   ]);

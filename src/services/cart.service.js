@@ -10,7 +10,7 @@ import { ROLE_CLIENT, mergeRoles } from '../constants/roles.js';
 import User from '../models/user.model.js';
 import { getCouponStatus } from '../utils/coupon-status.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
-import { assertCoachHasSlots, consumeSlot, prepareBooking } from './coach-capacity.service.js';
+import { assertCoachHasSlots, consumeSlots, prepareBooking, seatsForPlan } from './coach-capacity.service.js';
 import { recordReferralForEnrollment, resolveAmbassadorCoupon } from './brand-ambassador.service.js';
 import { priceAfterCoupon } from './enrolled-client.service.js';
 import { toMemberCoach } from './coach.service.js';
@@ -91,8 +91,8 @@ export const assertPurchasable = async ({ coachId, planId }, session = null) => 
     );
   }
 
-  // The purchase transaction claims a slot itself, which is the real check.
-  if (!session) await assertCoachHasSlots(coach);
+  // The purchase transaction claims the slots itself, which is the real check.
+  if (!session) await assertCoachHasSlots(coach, new Date(), seatsForPlan(plan));
 
   return { plan, coach };
 };
@@ -323,7 +323,10 @@ const purchaseCartItemImpl = async (
         if (spent.modifiedCount !== 1) throw badRequest(ERROR_CODES.NO_COINS, 'Your coin balance changed. Please apply your coins again.');
       }
 
-      const capacityAccountingMonth = await consumeSlot(coach._id, at, session);
+      // The plan's whole group is held now (a 4-person plan holds 4), from the
+      // plan as re-read in this transaction, never from the app.
+      const capacitySeats = seatsForPlan(plan);
+      const capacityAccountingMonth = await consumeSlots(coach._id, at, session, { seats: capacitySeats });
 
       const [enrollment] = await EnrolledClient.create(
         [
@@ -335,6 +338,7 @@ const purchaseCartItemImpl = async (
             ambassadorCouponId: coupon?.ambassador?._id ?? null,
             enrollDate: at,
             capacityAccountingMonth,
+            capacitySeats,
             // Set when the member starts the plan, exactly as the legacy flow did.
             startDate: null,
             endDate: null,

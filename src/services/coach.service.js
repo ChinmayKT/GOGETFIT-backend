@@ -361,7 +361,8 @@ export const listCoaches = async (params = {}) => {
 export const toMemberCoach = (doc, user, availability = null, clientsCoachedCount = 0) => ({
   id: String(doc._id),
   user: {
-    id: String(doc.userId),
+    // An enrollment's coach arrives with userId already populated.
+    id: String(doc.userId?._id ?? doc.userId),
     name: user?.profile?.name ?? null,
     gender: user?.profile?.gender ?? null,
     city: user?.profile?.city ?? null,
@@ -394,13 +395,19 @@ export const toMemberCoach = (doc, user, availability = null, clientsCoachedCoun
  * client cannot inflate it.
  *
  * A client counts when they have a non-deleted enrollment with a successful
- * payment. A cart item or a failed purchase never produces such a row. This is
+ * payment, or were added to a group purchase (whose payment succeeded). A cart item or a failed purchase never produces such a row. This is
  * independent of the slot count in coach-capacity.service.js, which has its own
  * rule and resets by month.
  */
 export const countClientsCoached = async (coachIds) => {
   const rows = await EnrolledClient.aggregate([
-    { $match: { coachId: { $in: coachIds }, isDeleted: { $ne: true }, 'payment.status': 'Success' } },
+    {
+      $match: {
+        coachId: { $in: coachIds },
+        isDeleted: { $ne: true },
+        $or: [{ 'payment.status': 'Success' }, { groupPurchaseId: { $exists: true } }],
+      },
+    },
     { $group: { _id: { coachId: '$coachId', userId: '$userId' } } },
     { $group: { _id: '$_id.coachId', count: { $sum: 1 } } },
   ]);

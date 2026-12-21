@@ -80,6 +80,7 @@ import {
   getEnrolledClients,
   postEnrolledClient,
 } from '../controllers/enrolled-client.controller.js';
+import { getGroupCandidates, getGroupPurchase, getGroupPurchases, postGroupMembers } from '../controllers/group-enrollment.controller.js';
 import {
   deleteWorkout,
   deleteWorkoutMedia,
@@ -201,6 +202,13 @@ router.patch('/call-requests/:id/reopen', patchReopenCallRequest);
 router.get('/enrolled-clients', getEnrolledClients);
 router.post('/enrolled-clients', postEnrolledClient);
 router.get('/enrolled-clients/:id', getEnrolledClient);
+
+// Group plans: add members to a purchase that already paid for them (Add
+// Client > Multi-Member Plan). No payment, no coach slots, no new purchase.
+router.get('/group-purchases', getGroupPurchases);
+router.get('/group-purchases/:id', getGroupPurchase);
+router.get('/group-purchases/:id/candidates', getGroupCandidates);
+router.post('/group-purchases/:id/members', postGroupMembers);
 
 router.get('/gogetfit-plans', getGogetfitPlans);
 router.post('/gogetfit-plans', postGogetfitPlan);
