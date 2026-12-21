@@ -49,9 +49,6 @@ export const env = {
     ttlSeconds: int(process.env.OTP_TTL_SECONDS, 300),
     maxAttempts: int(process.env.OTP_MAX_ATTEMPTS, 5),
     debug: bool(process.env.OTP_DEBUG, false),
-    // Internal testing until WhatsApp delivery: requests carrying this key in
-    // X-Otp-Debug-Key get the code back as devOtp, production included.
-    debugKey: process.env.OTP_DEBUG_KEY || '',
     // Requests charged per phone per UTC calendar day.
     dailyLimit: int(process.env.OTP_DAILY_LIMIT, 3),
     resendCooldownSeconds: int(process.env.OTP_RESEND_COOLDOWN_SECONDS, 60),
@@ -165,10 +162,6 @@ export const assertRuntimeEnv = () => {
     throw new Error(
       `Missing required environment variable(s): ${missing.join(', ')}. Set them in your .env file.`,
     );
-  }
-
-  if (env.otp.debugKey && env.otp.debugKey.length < 32) {
-    throw new Error('OTP_DEBUG_KEY must be at least 32 characters.');
   }
 
   if (env.isProduction && env.otp.debug) {

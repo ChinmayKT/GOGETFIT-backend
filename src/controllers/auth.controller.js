@@ -1,16 +1,11 @@
 import { revokeCurrentSession, upgradeLegacySession } from '../services/auth-session.service.js';
 import { requestOtp, verifyOtpAndLogin } from '../services/auth.service.js';
-import env from '../config/env.js';
-import { otpDebugKeyMatches } from '../utils/otp-debug-key.js';
 import { validateRequestOtp, validateVerifyOtp } from '../validators/auth.validator.js';
 
 export const postRequestOtp = async (req, res, next) => {
   try {
     const { phone, countryIso } = validateRequestOtp(req.body);
-    const result = await requestOtp(phone, countryIso, {
-      ip: req.ip,
-      revealCode: otpDebugKeyMatches(req.get('x-otp-debug-key'), env.otp.debugKey),
-    });
+    const result = await requestOtp(phone, countryIso, { ip: req.ip });
 
     const body = {
       success: true,

@@ -43,7 +43,7 @@ const resolveLoginPhone = async (rawPhone, countryIso) => {
  * No user is created here, even when registrations are open - the account is
  * only created after the code is verified.
  */
-const requestOtpImpl = async (rawPhone, countryIso, { ip, revealCode = false, now = new Date() } = {}) => {
+const requestOtpImpl = async (rawPhone, countryIso, { ip, now = new Date() } = {}) => {
   const { normalized, details, existing } = await resolveLoginPhone(rawPhone, countryIso);
   const existingUser = existing ?? (await findByNormalizedPhone(normalized));
 
@@ -89,9 +89,8 @@ const requestOtpImpl = async (rawPhone, countryIso, { ip, revealCode = false, no
     formatted: details?.formatted ?? existingUser?.phone?.formatted ?? null,
     isNewUser: !existingUser,
     expiresAt,
-    // Returned only when OTP_DEBUG is on (rejected in production) or the
-    // request carried the internal-testing OTP_DEBUG_KEY.
-    devOtp: env.otp.debug || revealCode ? code : undefined,
+    // Returned only when OTP_DEBUG is on, which is rejected in production.
+    devOtp: env.otp.debug ? code : undefined,
   };
 };
 
