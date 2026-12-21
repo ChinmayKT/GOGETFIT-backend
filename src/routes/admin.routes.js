@@ -42,6 +42,15 @@ import {
 } from '../controllers/gogetfit-plan.controller.js';
 import { getCoupon, getCoupons, patchCoupon, postCoupon } from '../controllers/coupon.controller.js';
 import { getAdminFaq, getAdminFaqs, patchFaq, postFaq } from '../controllers/faq.controller.js';
+import {
+  getAdminBanner,
+  getAdminBanners,
+  patchBanner,
+  postBanner,
+  postMoveBanner,
+  putBannerImage,
+  removeBanner,
+} from '../controllers/banner.controller.js';
 import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
 import { getAdminDashboardAnalytics } from '../controllers/dashboard.controller.js';
 import { getAdminFinanceOverviewKpis, getAdminRevenueByBusinessType, getAdminRevenueByCoach, getAdminRevenueByPackage } from '../controllers/finance.controller.js';
@@ -271,6 +280,14 @@ router.get('/faqs', getAdminFaqs);
 router.post('/faqs', postFaq);
 router.get('/faqs/:id', getAdminFaq);
 router.patch('/faqs/:id', patchFaq);
+// Home carousel banners: CRUD, the cropped image (raw body) and up/down ordering.
+router.get('/banners', getAdminBanners);
+router.post('/banners', postBanner);
+router.get('/banners/:id', getAdminBanner);
+router.patch('/banners/:id', patchBanner);
+router.delete('/banners/:id', removeBanner);
+router.put('/banners/:id/image', rawImageBody, putBannerImage);
+router.post('/banners/:id/move', postMoveBanner);
 router.get('/quotes', getAdminQuotes);
 router.post('/quotes', postQuote);
 router.get('/quotes/:id', getAdminQuote);

@@ -65,6 +65,9 @@ export const workoutThumbnailFolder = (workoutId) => `workouts/${workoutId}/thum
 export const introVideoVideoFolder = (id) => `intro-videos/${id}/video`;
 export const introVideoThumbnailFolder = (id) => `intro-videos/${id}/thumbnail`;
 
+/** A Home banner's image: its own folder per banner. */
+export const bannerImageFolder = (bannerId) => `banners/${bannerId}`;
+
 /** A food's picture: its own folder per food, so two foods never share a file. */
 export const foodImageFolder = (foodId) => `foods/${foodId}`;
 
