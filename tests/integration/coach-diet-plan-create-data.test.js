@@ -182,7 +182,9 @@ test('the questionnaire collection is never queried: exactly coach, enrollment a
   // revoked-token list and whether an app session has replaced it, in
   // parallel) and reads the signed-in user; the service then reads the
   // coach, the enrollment and the member - one profile read, nothing else.
-  const collections = queried.map((q) => q.split('.')[0]);
+  // (The day's app-activity record - user_activity_days, written in the
+  // background by auth - is App Analytics', not a read of this request.)
+  const collections = queried.map((q) => q.split('.')[0]).filter((c) => c !== 'user_activity_days');
   assert.deepEqual(collections.slice(0, 2).sort(), ['auth_sessions', 'revoked_tokens']);
   assert.deepEqual(collections.slice(2), ['users', 'coaches', 'enrolledclients', 'users']);
 });

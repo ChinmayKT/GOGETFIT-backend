@@ -29,6 +29,7 @@ import Streak from '../../src/models/streak.model.js';
 import Post from '../../src/models/post.model.js';
 import PostLike from '../../src/models/post-like.model.js';
 import PostSave from '../../src/models/post-save.model.js';
+import UserActivityDay from '../../src/models/user-activity-day.model.js';
 import {
   BrandAmbassadorActivity,
   BrandAmbassadorCoupon,
@@ -118,6 +119,7 @@ export const clearTestDb = async () => {
     BrandAmbassadorSequence.deleteMany({}),
     BrandAmbassadorActivity.deleteMany({}),
     BrandAmbassadorPayout.deleteMany({}),
+    UserActivityDay.deleteMany({}),
   ]);
 };
 
@@ -150,8 +152,8 @@ export const startTestServer = async () => {
   const { port } = server.address();
   const baseUrl = `http://127.0.0.1:${port}`;
 
-  const request = async (method, path, { body, token } = {}) => {
-    const headers = {};
+  const request = async (method, path, { body, token, headers: extra } = {}) => {
+    const headers = { ...(extra ?? {}) };
     if (body !== undefined) headers['Content-Type'] = 'application/json';
     if (token) headers.Authorization = `Bearer ${token}`;
 

@@ -24,6 +24,12 @@ const authSessionSchema = new mongoose.Schema(
     lastUsedAt: { type: Date, default: null },
     /** What the device said it was at login - for support only, never trusted. */
     userAgent: { type: String, default: null, maxlength: 300 },
+    /**
+     * App sessions: the platform the app named at login (or, for a session
+     * opened before the app sent one, the first time it did). Null when not
+     * known. Attributes App Analytics activity; never used for access.
+     */
+    platform: { type: String, enum: ['android', 'ios', null], default: null },
   },
   { timestamps: true, collection: 'auth_sessions' },
 );

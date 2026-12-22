@@ -1,3 +1,4 @@
+import { headerPlatformOf } from '../services/app-activity.service.js';
 import { revokeCurrentSession, upgradeLegacySession } from '../services/auth-session.service.js';
 import { requestOtp, verifyOtpAndLogin } from '../services/auth.service.js';
 import { validateRequestOtp, validateVerifyOtp } from '../validators/auth.validator.js';
@@ -29,8 +30,8 @@ export const postRequestOtp = async (req, res, next) => {
 
 export const postVerifyOtp = async (req, res, next) => {
   try {
-    const { phone, otp, countryIso } = validateVerifyOtp(req.body);
-    const result = await verifyOtpAndLogin(phone, otp, countryIso, { userAgent: req.get('user-agent') });
+    const { phone, otp, countryIso, platform } = validateVerifyOtp(req.body);
+    const result = await verifyOtpAndLogin(phone, otp, countryIso, { userAgent: req.get('user-agent'), platform });
 
     res.status(result.isNewUser ? 201 : 200).json({
       success: true,
@@ -62,7 +63,8 @@ export const postLogout = async (req, res, next) => {
  */
 export const postUpgradeSession = async (req, res, next) => {
   try {
-    const { token } = await upgradeLegacySession(req.user, req.auth, { userAgent: req.get('user-agent') });
+    // A pre-session token has no session to carry a platform: the app's header names it.
+    const { token } = await upgradeLegacySession(req.user, req.auth, { userAgent: req.get('user-agent'), platform: headerPlatformOf(req) });
     res.status(200).json({ success: true, data: { token } });
   } catch (error) {
     next(error);

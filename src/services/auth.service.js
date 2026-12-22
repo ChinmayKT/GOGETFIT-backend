@@ -3,6 +3,7 @@ import logger from '../config/logger.js';
 import { AppError, ERROR_CODES, notFound } from '../utils/errors.js';
 import { PhoneNormalizationError, normalizePhone, parsePhone } from '../utils/phone.js';
 import { openSession } from './auth-session.service.js';
+import { recordAppActivity } from './app-activity.service.js';
 import { deliverOtp } from './otp-delivery.service.js';
 import { consumeIpRequest, reservePhoneRequest } from './otp-limit.service.js';
 import { activateOtp, discardOtp, issueOtp, verifyOtp } from './otp.service.js';
@@ -98,7 +99,7 @@ const requestOtpImpl = async (rawPhone, countryIso, { ip, now = new Date() } = {
  * Step 2: verify the code, then resolve the user.
  * Existing user -> log in. Unknown phone -> create only now, if allowed.
  */
-const verifyOtpAndLoginImpl = async (rawPhone, code, countryIso, { userAgent = null } = {}) => {
+const verifyOtpAndLoginImpl = async (rawPhone, code, countryIso, { userAgent = null, platform = null } = {}) => {
   const { normalized, details, existing } = await resolveLoginPhone(rawPhone, countryIso);
 
   await verifyOtp(normalized, code);
@@ -120,7 +121,9 @@ const verifyOtpAndLoginImpl = async (rawPhone, code, countryIso, { userAgent = n
 
   const age = await refreshAge(user);
   // A new device session: its token has no expiry (see auth-session.service).
-  const { token } = await openSession(user, { kind: 'app', userAgent });
+  const { token } = await openSession(user, { kind: 'app', userAgent, platform });
+  // App Analytics: a login is app activity (in the background, never delays it).
+  recordAppActivity(user._id, platform);
 
   return {
     token,

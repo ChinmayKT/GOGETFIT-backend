@@ -54,6 +54,7 @@ import {
 } from '../controllers/banner.controller.js';
 import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
 import { getAdminDashboardAnalytics } from '../controllers/dashboard.controller.js';
+import { appAnalytics } from '../services/app-analytics.service.js';
 import { getAdminFinanceOverviewKpis, getAdminRevenueByBusinessType, getAdminRevenueByCoach, getAdminRevenueByPackage } from '../controllers/finance.controller.js';
 import {
   deleteIntroVideo,
@@ -312,6 +313,14 @@ router.get('/ambassadors/:id/activity', getAdminAmbassadorActivity);
 router.get('/ambassador-referrals/:id', getAdminReferral);
 // Brand Ambassador Analytics: coupon usage, enrollments and revenue (read-only).
 router.get('/ambassador-analytics', getAdminAmbassadorAnalytics);
+// App Analytics: distinct active app users (DAU / WAU / MAU) and the platform split (read-only).
+router.get('/app-analytics', async (_req, res, next) => {
+  try {
+    res.json({ success: true, data: await appAnalytics() });
+  } catch (error) {
+    next(error);
+  }
+});
 // Share Analytics: every share event with its members and content (read-only).
 router.get('/share-analytics', async (_req, res, next) => {
   try {

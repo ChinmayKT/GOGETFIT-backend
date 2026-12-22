@@ -70,13 +70,14 @@ export const isMultiDeviceAccount = (user) => hasRole(user, ROLE_COACH);
  * in one atomic update (the last login to write it wins), and the replaced
  * sessions are marked for the record. A coach's is simply added.
  */
-const openSessionImpl = async (user, { kind = 'app', userAgent = null } = {}) => {
+const openSessionImpl = async (user, { kind = 'app', userAgent = null, platform = null } = {}) => {
   // The _id is MongoDB's ObjectId, unguessable on its own and further bound
   // into a token only the server can sign.
   const session = await AuthSession.create({
     userId: user._id,
     kind,
     userAgent: userAgent ? String(userAgent).slice(0, 300) : null,
+    platform: kind === 'app' ? platform : null,
     lastUsedAt: new Date(),
   });
   const token = signUserToken(user, session._id, kind === 'admin' ? { expiresIn: env.jwt.adminExpiresIn } : {});
@@ -217,9 +218,9 @@ const revokeCurrentSessionImpl = async (auth, now = new Date()) => {
  * while the account has no active app session (requireAuth refuses a
  * pre-session token otherwise). A session token has nothing to swap.
  */
-const upgradeLegacySessionImpl = async (user, auth, { userAgent = null } = {}) => {
+const upgradeLegacySessionImpl = async (user, auth, { userAgent = null, platform = null } = {}) => {
   if (!auth.legacy) return { token: null };
-  const { token } = await openSession(user, { kind: 'app', userAgent });
+  const { token } = await openSession(user, { kind: 'app', userAgent, platform });
   await revokeCurrentSession(auth);
   return { token };
 };
