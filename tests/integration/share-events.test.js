@@ -77,6 +77,7 @@ test('a member records taps; the admin dataset carries events, members and conte
   );
   assert.equal((await share(client, { contentType: 'calculator', contentId: 'bmi', contentTitle: 'BMI Calculator', platform: 'ios', outcome: 'notOpened' })).status, 201);
 
+  await User.updateOne({ _id: member._id }, { $set: { 'profile.profilePicture': 'https://cdn.example/uploads/asha.jpg' } });
   const res = await dataset();
   assert.equal(res.status, 200);
   const { events, users, contents } = res.body.data;
@@ -94,10 +95,10 @@ test('a member records taps; the admin dataset carries events, members and conte
   // The business (IST) day, not the UTC one.
   assert.equal(events[0].date, '2026-12-15');
   assert.deepEqual(
-    users.map((u) => [u.name, u.type, u.platform]).sort(),
+    users.map((u) => [u.name, u.type, u.platform, u.profilePicture]).sort(),
     [
-      ['Asha', 'user', 'android'],
-      ['Ravi', 'client', 'ios'],
+      ['Asha', 'user', 'android', 'https://cdn.example/uploads/asha.jpg'],
+      ['Ravi', 'client', 'ios', null],
     ],
   );
   assert.deepEqual(

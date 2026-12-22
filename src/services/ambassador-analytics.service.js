@@ -148,9 +148,9 @@ export const getAmbassadorAnalytics = async (q) => {
     ]),
     BrandAmbassadorCoupon.aggregate([
       { $match: rosterMatch },
-      { $lookup: { from: 'users', localField: 'userId', foreignField: '_id', as: 'user', pipeline: [{ $project: { 'profile.name': 1 } }] } },
+      { $lookup: { from: 'users', localField: 'userId', foreignField: '_id', as: 'user', pipeline: [{ $project: { 'profile.name': 1, 'profile.profilePicture': 1 } }] } },
       { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
-      { $project: { couponCode: 1, status: 1, createdAt: 1, name: '$user.profile.name' } },
+      { $project: { couponCode: 1, status: 1, createdAt: 1, name: '$user.profile.name', profilePicture: '$user.profile.profilePicture' } },
     ]),
     BrandAmbassadorReferral.aggregate([
       { $group: { _id: '$planId', name: { $last: '$planNameSnapshot' } } },
@@ -163,6 +163,7 @@ export const getAmbassadorAnalytics = async (q) => {
     .map((a) => ({
       id: String(a._id),
       name: a.name ?? null,
+      profilePicture: a.profilePicture ?? null,
       couponCode: a.couponCode,
       status: a.status === 'active' ? 'Active' : 'Inactive',
       registeredAt: a.createdAt ? new Date(a.createdAt).toISOString() : null,

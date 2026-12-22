@@ -85,7 +85,7 @@ export const shareAnalyticsDataset = async () => {
   const events = await ShareEvent.find().sort({ createdAt: 1 }).lean();
   const userIds = [...new Set(events.map((e) => String(e.userId)))];
   const [users, clients] = await Promise.all([
-    User.find({ _id: { $in: userIds } }, { 'profile.name': 1, phone: 1, createdAt: 1 }).lean(),
+    User.find({ _id: { $in: userIds } }, { 'profile.name': 1, 'profile.profilePicture': 1, phone: 1, createdAt: 1 }).lean(),
     EnrolledClient.distinct('userId', { userId: { $in: userIds } }),
   ]);
   const clientSet = new Set(clients.map(String));
@@ -118,6 +118,7 @@ export const shareAnalyticsDataset = async () => {
     users: users.map((u) => ({
       id: String(u._id),
       name: u.profile?.name || u.phone?.normalized || 'Member',
+      profilePicture: u.profile?.profilePicture ?? null,
       type: clientSet.has(String(u._id)) ? 'client' : 'user',
       platform: lastPlatform.get(String(u._id)),
       joinedAt: (u.createdAt ?? new Date(0)).toISOString(),

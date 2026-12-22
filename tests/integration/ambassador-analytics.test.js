@@ -110,6 +110,7 @@ test('a purchase with an ambassador code is counted for that ambassador only, wi
   const asha = await registerAmbassador('919000000002', 'Asha Rao');
   const rahul = await seedUser('919000000003', 'Rahul Verma');
   const meera = await seedUser('919000000004', 'Meera Iyer');
+  await User.updateOne({ 'phone.normalized': '919000000002' }, { $set: { 'profile.profilePicture': 'https://cdn.example/uploads/asha.jpg' } });
   await buyWithCode(rahul, chinmay.couponCode, 'pay_r1');
   await buyWithCode(meera, asha.couponCode, 'pay_m1');
 
@@ -129,6 +130,9 @@ test('a purchase with an ambassador code is counted for that ambassador only, wi
   assert.equal(row(chinmay.couponCode).couponUses, 1);
   assert.equal(row(chinmay.couponCode).revenue, 9500);
   assert.equal(row(asha.couponCode).couponUses, 1);
+  // The ambassador's own avatar, for the portal's Avatar; null without one.
+  assert.equal(row(asha.couponCode).profilePicture, 'https://cdn.example/uploads/asha.jpg');
+  assert.equal(row(chinmay.couponCode).profilePicture, null);
 
   // The coupon filter keeps one ambassador's codes apart from another's.
   const only = (await analytics(`?from=2026-12-01&to=2026-12-31&couponCode=${chinmay.couponCode.toLowerCase()}`)).body.data;
