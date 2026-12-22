@@ -12,10 +12,11 @@ import Coupon from '../models/coupon.model.js';
 import EnrolledClient from '../models/enrolled-client.model.js';
 import GogetfitPlan from '../models/gogetfit-plan.model.js';
 import User from '../models/user.model.js';
-import { businessDayOf } from '../utils/business-date.js';
+import { addCalendarDays, businessDayOf, startOfBusinessDay } from '../utils/business-date.js';
 import { now as clockNow } from '../utils/clock.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { traced } from '../logging/index.js';
+import { enrollmentStatusOf } from './ambassador-analytics.service.js';
 
 /**
  * Brand Ambassador programme: registration and coupon generation, the
@@ -538,7 +539,7 @@ const REFERRAL_STAGES = [
       localField: 'orderId',
       foreignField: '_id',
       as: 'order',
-      pipeline: [{ $project: { payment: 1 } }],
+      pipeline: [{ $project: { payment: 1, isDeleted: 1, stoppedAt: 1, hasStarted: 1 } }],
     },
   },
   { $unwind: { path: '$order', preserveNullAndEmptyArrays: true } },
@@ -568,6 +569,7 @@ const toAdminReferral = (row) => ({
   paymentStatus: row.order?.payment?.status ?? row.paymentStatus,
   paymentVerification: row.paymentVerification ?? 'simulated',
   referralStatus: REFERRAL_LABEL[row.referralStatus] ?? row.referralStatus,
+  enrollmentStatus: enrollmentStatusOf(row.order),
   commissionPercent: row.commissionPercent,
   grossCommission: row.grossCommission,
   tdsAmount: row.tdsAmount,
@@ -577,6 +579,15 @@ const toAdminReferral = (row) => ({
   createdAt: iso(row.createdAt),
   updatedAt: iso(row.updatedAt),
 });
+
+/** The enrollmentStatusOf rules as query conditions on the joined order. */
+const LIVE_ORDER = { order: { $exists: true }, 'order.isDeleted': { $ne: true } };
+const ENROLLMENT_STATUS_MATCH = {
+  cancelled: { $or: [{ order: { $exists: false } }, { 'order.isDeleted': true }] },
+  stopped: { ...LIVE_ORDER, 'order.stoppedAt': { $ne: null } },
+  active: { ...LIVE_ORDER, 'order.stoppedAt': null, 'order.hasStarted': true },
+  notStarted: { ...LIVE_ORDER, 'order.stoppedAt': null, 'order.hasStarted': { $ne: true } },
+};
 
 const REFERRAL_STATUS_PARAM = { Pending: 'pending', Successful: 'successful' };
 
@@ -593,12 +604,14 @@ export const listAmbassadorReferrals = async (ambassadorId, params = {}) => {
   if (params.referralStatus) pre.referralStatus = REFERRAL_STATUS_PARAM[params.referralStatus] ?? params.referralStatus;
   if (params.from || params.to) {
     pre.purchasedAt = {};
-    if (params.from) pre.purchasedAt.$gte = new Date(`${params.from}T00:00:00.000Z`);
-    if (params.to) pre.purchasedAt.$lte = new Date(`${params.to}T23:59:59.999Z`);
+    // Business days, the same bounds as Brand Ambassador Analytics.
+    if (params.from) pre.purchasedAt.$gte = startOfBusinessDay(params.from);
+    if (params.to) pre.purchasedAt.$lt = startOfBusinessDay(addCalendarDays(params.to, 1));
   }
 
   const post = [];
   if (params.paymentStatus) post.push({ 'order.payment.status': params.paymentStatus });
+  if (params.enrollmentStatus) post.push(ENROLLMENT_STATUS_MATCH[params.enrollmentStatus]);
   if (params.search) {
     const rx = new RegExp(escapeRegex(params.search), 'i');
     const or = [{ 'customer.profile.name': rx }, { 'customer.profile.email': rx }, { paymentId: rx }];

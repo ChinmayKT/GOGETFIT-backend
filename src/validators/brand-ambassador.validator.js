@@ -1,12 +1,15 @@
 import mongoose from 'mongoose';
 
-import { isCalendarDay } from '../utils/business-date.js';
+import { addCalendarDays, businessDayOf, isCalendarDay } from '../utils/business-date.js';
+import { now as clockNow } from '../utils/clock.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
 
 /**
  * Brand Ambassador request validation. Registration takes no body at all: the
  * owner is the token's user and every term comes from the server.
  */
+
+const ENROLLMENT_STATUSES = ['active', 'notStarted', 'stopped', 'cancelled'];
 
 const fail = (message) => {
   throw badRequest(ERROR_CODES.VALIDATION_ERROR, message);
@@ -69,6 +72,7 @@ export const validateReferralListQuery = (q = {}) => {
     planId: q.planId || undefined,
     paymentStatus: optionalString(q.paymentStatus, 'paymentStatus', 40),
     referralStatus: oneOf(q.referralStatus, 'referralStatus', ['Pending', 'Successful']),
+    enrollmentStatus: oneOf(q.enrollmentStatus, 'enrollmentStatus', ENROLLMENT_STATUSES),
     from,
     to,
     page: positiveInt(q.page, 'page', 100000),
@@ -107,4 +111,25 @@ export const validatePayout = (body = {}) => {
   const status = { Paid: 'paid', Processing: 'processing', paid: 'paid', processing: 'processing' }[body.status];
   if (!status) fail('status must be Paid or Processing');
   return { period: body.period, amount: body.amount, paidAt: new Date(`${paidDay}T00:00:00.000Z`), reference, status };
+};
+
+const MAX_RANGE_DAYS = 3660;
+
+/** GET /admin/ambassador-analytics. Without dates: the last 30 business days. */
+export const validateAnalyticsQuery = (q = {}, at = clockNow()) => {
+  const to = day(q.to, 'to') ?? businessDayOf(at);
+  const from = day(q.from, 'from') ?? addCalendarDays(to, -29);
+  if (from > to) fail('from must not be after to');
+  if (addCalendarDays(from, MAX_RANGE_DAYS) < to) fail(`The range must be at most ${MAX_RANGE_DAYS} days`);
+  if (q.ambassadorId && !mongoose.isValidObjectId(q.ambassadorId)) fail('ambassadorId must be a valid id');
+  if (q.planId && !mongoose.isValidObjectId(q.planId)) fail('planId must be a valid id');
+  return {
+    from,
+    to,
+    ambassadorId: q.ambassadorId || undefined,
+    couponCode: optionalString(q.couponCode, 'couponCode', 40)?.toUpperCase(),
+    planId: q.planId || undefined,
+    enrollmentStatus: oneOf(q.enrollmentStatus, 'enrollmentStatus', ENROLLMENT_STATUSES),
+    paymentStatus: optionalString(q.paymentStatus, 'paymentStatus', 40),
+  };
 };

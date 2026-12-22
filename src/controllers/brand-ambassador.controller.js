@@ -14,9 +14,11 @@ import {
   setAmbassadorCommission,
   setAmbassadorStatus,
 } from '../services/brand-ambassador.service.js';
+import { getAmbassadorAnalytics } from '../services/ambassador-analytics.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import {
   validateAmbassadorListQuery,
+  validateAnalyticsQuery,
   validateCommission,
   validatePayout,
   validateReferralListQuery,
@@ -125,4 +127,10 @@ export const getAdminReferral = handle(async (req, res) => {
   const referral = await getReferralDetail(req.params.id);
   if (!referral) throw referralNotFound();
   res.status(200).json({ success: true, data: { referral } });
+});
+
+/** GET /api/admin/ambassador-analytics - coupon usage, enrollments and revenue per ambassador. */
+export const getAdminAmbassadorAnalytics = handle(async (req, res) => {
+  const analytics = await getAmbassadorAnalytics(validateAnalyticsQuery(req.query));
+  res.status(200).json({ success: true, data: analytics });
 });

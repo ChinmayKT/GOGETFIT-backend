@@ -68,6 +68,7 @@ import {
 import {
   getAdminAmbassador,
   getAdminAmbassadorActivity,
+  getAdminAmbassadorAnalytics,
   getAdminAmbassadorPayouts,
   getAdminAmbassadorReferrals,
   getAdminAmbassadors,
@@ -308,5 +309,7 @@ router.get('/ambassadors/:id/payouts', getAdminAmbassadorPayouts);
 router.post('/ambassadors/:id/payouts', postAdminAmbassadorPayout);
 router.get('/ambassadors/:id/activity', getAdminAmbassadorActivity);
 router.get('/ambassador-referrals/:id', getAdminReferral);
+// Brand Ambassador Analytics: coupon usage, enrollments and revenue (read-only).
+router.get('/ambassador-analytics', getAdminAmbassadorAnalytics);
 
 export default router;
