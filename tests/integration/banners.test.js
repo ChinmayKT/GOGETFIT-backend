@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import mongoose from 'mongoose';
 
 import jwt from 'jsonwebtoken';
 
@@ -45,6 +46,29 @@ const upload = (id, body, { token = adminToken, contentType = 'image/jpeg' } = {
     headers: { 'Content-Type': contentType, ...(token ? { Authorization: `Bearer ${token}` } : {}) },
     body,
   }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+
+const uploadMedia = (id, type, body, contentType) =>
+  fetch(`${server.baseUrl}/api/admin/banners/${id}/media?type=${type}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': contentType, Authorization: `Bearer ${adminToken}` },
+    body,
+  }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => null) }));
+
+const gif = () => Buffer.concat([Buffer.from('GIF89a'), Buffer.alloc(64, 7)]);
+
+/** A minimal MP4: an ftyp box, then moov > mvhd saying [seconds] long. */
+const mp4 = (seconds) => {
+  const box = (type, payload) => {
+    const head = Buffer.alloc(8);
+    head.writeUInt32BE(8 + payload.length);
+    head.write(type, 4, 'ascii');
+    return Buffer.concat([head, payload]);
+  };
+  const mvhd = Buffer.alloc(100);
+  mvhd.writeUInt32BE(1000, 12); // timescale
+  mvhd.writeUInt32BE(Math.round(seconds * 1000), 16); // duration
+  return Buffer.concat([box('ftyp', Buffer.from('isom\0\0\x02\0isomiso2')), box('moov', box('mvhd', mvhd))]);
+};
 
 /** A banner the app can show: created, then given an image. */
 const live = async (body) => {
@@ -91,7 +115,7 @@ test('admin creates, reads, updates and deletes a banner; audit fields are the a
   assert.deepEqual(
     { ...banner, id: undefined, createdAt: undefined, updatedAt: undefined },
     {
-      id: undefined, name: 'Summer sale', imageUrl: null, isActive: true, isAlwaysVisible: false, isLive: false,
+      id: undefined, name: 'Summer sale', imageUrl: null, mediaType: 'image', mediaDurationSeconds: null, isActive: true, isAlwaysVisible: false, isLive: false,
       startDate: '2026-12-01', endDate: '2026-12-31', displayOrder: 1,
       destination: 'coachProfile', targetId: String(coach._id),
       createdBy: String(admin._id), updatedBy: String(admin._id), createdAt: undefined, updatedAt: undefined,
@@ -126,7 +150,7 @@ test('only admins manage banners; anyone may read the live list', async () => {
   }
   const pub = await server.request('GET', '/api/banners');
   assert.equal(pub.status, 200);
-  assert.deepEqual(Object.keys(pub.body.data.banners[0]).sort(), ['destination', 'id', 'imageUrl', 'targetId']);
+  assert.deepEqual(Object.keys(pub.body.data.banners[0]).sort(), ['destination', 'durationSeconds', 'id', 'imageUrl', 'mediaType', 'mediaUrl', 'targetId']);
 });
 
 test('the public list holds only enabled banners with an image inside their days, in order', async () => {
@@ -275,6 +299,71 @@ test('drag to a position: up, down, past the end; orders stay 1..n with inactive
   for (const bad of [0, -1, 1.5, '2', undefined]) assert.equal((await move(a.id, bad)).status, 400);
   assert.equal((await server.request('POST', `/api/admin/banners/${a.id}/move`, { token: adminToken, body: { direction: 'up' } })).status, 400);
   assert.equal((await move(String(coach._id), 1)).status, 404);
+});
+
+test('GIF and short video banners: real bytes only, 3-5 s video, any type can replace another', async () => {
+  const banner = (await create({ name: 'promo' })).body.data.banner;
+  const pub = async () => (await server.request('GET', '/api/banners')).body.data.banners.find((b) => b.id === banner.id);
+
+  // A GIF keeps its bytes (and so its animation) and stays an image to old apps.
+  const asGif = await uploadMedia(banner.id, 'gif', gif(), 'image/gif');
+  assert.equal(asGif.status, 200);
+  assert.equal(asGif.body.data.banner.mediaType, 'gif');
+  const gifUrl = asGif.body.data.banner.imageUrl;
+  assert.match(gifUrl, /\.gif$/);
+  assert.deepEqual(await fs.readFile(path.join(uploadRoot, gifUrl.split('/uploads/')[1])), gif());
+  assert.deepEqual(await pub(), {
+    id: banner.id, imageUrl: gifUrl, mediaType: 'gif', mediaUrl: gifUrl, durationSeconds: null,
+    destination: 'results', targetId: null,
+  });
+
+  // A 4 s video replaces it; the GIF file is removed.
+  const asVideo = await uploadMedia(banner.id, 'video', mp4(4), 'video/mp4');
+  assert.equal(asVideo.status, 200);
+  assert.equal(asVideo.body.data.banner.mediaType, 'video');
+  assert.equal(asVideo.body.data.banner.mediaDurationSeconds, 4);
+  const videoUrl = asVideo.body.data.banner.imageUrl;
+  assert.match(videoUrl, /\.mp4$/);
+  assert.equal(await fileExists(gifUrl), false);
+  const video = await pub();
+  assert.equal(video.imageUrl, null, 'old app builds skip a video instead of showing a broken card');
+  assert.equal(video.mediaUrl, videoUrl);
+  assert.equal(video.durationSeconds, 4);
+
+  // Refused, and the video stays: wrong length, no header, wrong bytes for the type, unknown type.
+  for (const [type, body, contentType, message] of [
+    ['video', mp4(2), 'video/mp4', /3 to 5 seconds long \(this one is 2\.0 s\)/],
+    ['video', mp4(6), 'video/mp4', /3 to 5 seconds/],
+    ['video', Buffer.concat([mp4(4).subarray(0, 24)]), 'video/mp4', /3 to 5 seconds/],
+    ['video', gif(), 'video/mp4', /Only MP4/],
+    ['gif', jpeg(), 'image/gif', /not a GIF/],
+    ['gif', mp4(4), 'video/mp4', /not a GIF/],
+    ['image', gif(), 'image/gif', /Unsupported image/],
+    ['sticker', gif(), 'image/gif', /type must be one of image, gif, video/],
+  ]) {
+    const res = await uploadMedia(banner.id, type, body, contentType);
+    assert.equal(res.status, 400, `${type} ${contentType}`);
+    assert.match(res.body.error.message, message);
+  }
+  assert.equal((await pub()).mediaUrl, videoUrl);
+  const bigGif = Buffer.concat([gif(), Buffer.alloc(8 * 1024 * 1024)]);
+  assert.equal((await uploadMedia(banner.id, 'gif', bigGif, 'image/gif')).status, 400);
+
+  // Back to a cropped image through the original endpoint: a plain image banner again.
+  const asImage = await upload(banner.id, jpeg(9));
+  assert.equal(asImage.body.data.banner.mediaType, 'image');
+  assert.equal(asImage.body.data.banner.mediaDurationSeconds, null);
+  assert.equal(await fileExists(videoUrl), false);
+});
+
+test('a banner saved before media types is an image banner', async () => {
+  const banner = await live({ name: 'old' });
+  await Banner.collection.updateOne({ _id: new mongoose.Types.ObjectId(banner.id) }, { $unset: { mediaType: '', mediaDurationSeconds: '' } });
+  const [pub] = (await server.request('GET', '/api/banners')).body.data.banners;
+  assert.equal(pub.mediaType, 'image');
+  assert.equal(pub.imageUrl, pub.mediaUrl);
+  const admin = (await server.request('GET', `/api/admin/banners/${banner.id}`, { token: adminToken })).body.data.banner;
+  assert.equal(admin.mediaType, 'image');
 });
 
 test('always visible: shows whenever active, ignores dates, and refuses dates', async () => {

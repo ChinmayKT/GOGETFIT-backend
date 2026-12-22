@@ -2,12 +2,13 @@ import mongoose from 'mongoose';
 
 import env from '../config/env.js';
 import logger from '../config/logger.js';
-import Banner, { BANNER_TARGET_KIND } from '../models/banner.model.js';
+import Banner, { BANNER_MEDIA_TYPES, BANNER_TARGET_KIND, BANNER_VIDEO_SECONDS } from '../models/banner.model.js';
 import Coach from '../models/coach.model.js';
 import { TalkVideo } from '../models/talks.models.js';
 import { calendarDay } from '../utils/coupon-status.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
 import { assertValidImage } from '../utils/image.js';
+import { assertValidVideo, mp4DurationSeconds } from '../utils/video.js';
 import { assertBannerConsistent } from '../validators/banner.validator.js';
 import { escapeRegex } from './enrolled-client.service.js';
 import { bannerImageFolder, getStorage } from './storage/index.js';
@@ -39,10 +40,19 @@ const isLive = (doc) => {
   return Boolean(doc.isActive && doc.image?.url && inDates);
 };
 
-/** What the app reads: the image and where a tap goes. Never the admin name or audit fields. */
+const mediaType = (doc) => doc.mediaType ?? 'image';
+
+/**
+ * What the app reads: the media and where a tap goes. Never the admin name or
+ * audit fields. `imageUrl` is null for a video, so app builds from before
+ * media types skip a video banner instead of showing a broken card.
+ */
 export const toPublicBanner = (doc) => ({
   id: String(doc._id),
-  imageUrl: doc.image.url,
+  imageUrl: mediaType(doc) === 'video' ? null : doc.image.url,
+  mediaType: mediaType(doc),
+  mediaUrl: doc.image.url,
+  durationSeconds: doc.mediaDurationSeconds ?? null,
   destination: doc.destination,
   targetId: doc.targetId ? String(doc.targetId) : null,
 });
@@ -51,6 +61,8 @@ export const toAdminBanner = (doc) => ({
   id: String(doc._id),
   name: doc.name,
   imageUrl: doc.image?.url ?? null,
+  mediaType: mediaType(doc),
+  mediaDurationSeconds: doc.mediaDurationSeconds ?? null,
   isActive: doc.isActive,
   isAlwaysVisible: Boolean(doc.isAlwaysVisible),
   isLive: isLive(doc),
@@ -150,17 +162,64 @@ export const deleteBanner = async (id) => {
   return true;
 };
 
-/** Same lifecycle as a plan cover: validate, store, swap atomically, then drop the old file. */
-export const setBannerImage = async (id, buffer, adminId) => {
+/** Size limits per media type: a GIF is heavier than a photo, a clip heavier still. */
+const BANNER_MEDIA_MAX_BYTES = {
+  image: () => env.storage.maxUploadBytes,
+  gif: () => 8 * 1024 * 1024,
+  video: () => Math.min(10 * 1024 * 1024, env.storage.maxVideoUploadBytes),
+};
+
+const isGif = (buffer) => ['GIF87a', 'GIF89a'].includes(buffer.subarray(0, 6).toString('ascii'));
+
+/**
+ * Checks the bytes are what the admin said they are - never the filename or
+ * Content-Type - within the size limit, and a video 3-5 seconds long.
+ * Returns how to store it.
+ */
+const assertBannerMedia = (buffer, mediaType) => {
+  const maxBytes = BANNER_MEDIA_MAX_BYTES[mediaType]();
+  if (mediaType === 'image') {
+    return { extension: assertValidImage(buffer, { maxBytes }).extension, durationSeconds: null };
+  }
+  if (mediaType === 'gif') {
+    if (!Buffer.isBuffer(buffer) || buffer.length === 0) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'No GIF data was uploaded');
+    if (buffer.length > maxBytes) throw badRequest(ERROR_CODES.FILE_TOO_LARGE, 'GIF is larger than the 8 MB limit');
+    if (!isGif(buffer)) throw badRequest(ERROR_CODES.UNSUPPORTED_IMAGE_TYPE, 'That file is not a GIF');
+    return { extension: 'gif', durationSeconds: null };
+  }
+  const { extension } = assertValidVideo(buffer, { maxBytes });
+  const seconds = mp4DurationSeconds(buffer);
+  // A hair of slack: encoders round a "5 second" clip to 5.02 s and the like.
+  if (seconds === null || seconds < BANNER_VIDEO_SECONDS.min - 0.1 || seconds > BANNER_VIDEO_SECONDS.max + 0.1) {
+    throw badRequest(
+      ERROR_CODES.VALIDATION_ERROR,
+      `A banner video must be ${BANNER_VIDEO_SECONDS.min} to ${BANNER_VIDEO_SECONDS.max} seconds long${seconds === null ? '' : ` (this one is ${seconds.toFixed(1)} s)`}`,
+    );
+  }
+  return { extension, durationSeconds: Math.round(seconds * 100) / 100 };
+};
+
+/**
+ * Same lifecycle as a plan cover: validate, store, swap atomically, then drop
+ * the old file. The new file can be another media type than the old one.
+ */
+export const setBannerMedia = async (id, buffer, mediaType, adminId) => {
+  if (!BANNER_MEDIA_TYPES.includes(mediaType)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, `type must be one of ${BANNER_MEDIA_TYPES.join(', ')}`);
+  }
   if (!mongoose.isValidObjectId(id)) return null;
-  const type = assertValidImage(buffer, { maxBytes: env.storage.maxUploadBytes });
+  const { extension, durationSeconds } = assertBannerMedia(buffer, mediaType);
   if (!(await Banner.exists({ _id: id }))) return null;
 
   const storage = getStorage();
-  const url = await storage.save(buffer, { folder: bannerImageFolder(id), extension: type.extension });
+  const url = await storage.save(buffer, { folder: bannerImageFolder(id), extension });
   const image = { url, storageKey: storage.keyFor(url) };
 
-  const before = await Banner.findByIdAndUpdate(id, { $set: { image, updatedBy: adminId } }, { new: false }).lean();
+  const before = await Banner.findByIdAndUpdate(
+    id,
+    { $set: { image, mediaType, mediaDurationSeconds: durationSeconds, updatedBy: adminId } },
+    { new: false },
+  ).lean();
   if (!before) {
     await discard(image);
     return null;
@@ -168,6 +227,9 @@ export const setBannerImage = async (id, buffer, adminId) => {
   if (before.image?.url && before.image.url !== url) await discard(before.image);
   return getBannerById(id);
 };
+
+/** The cropped image of the Image media type (the original upload path). */
+export const setBannerImage = (id, buffer, adminId) => setBannerMedia(id, buffer, 'image', adminId);
 
 /**
  * Moves a banner to a 1-based position in carousel order (past the end means

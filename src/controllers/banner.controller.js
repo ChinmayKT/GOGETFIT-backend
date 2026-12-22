@@ -6,6 +6,7 @@ import {
   listPublicBanners,
   moveBanner,
   setBannerImage,
+  setBannerMedia,
   updateBanner,
 } from '../services/banner.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
@@ -61,6 +62,13 @@ export const patchBanner = handle(async (req, res) => {
 export const removeBanner = handle(async (req, res) => {
   if (!(await deleteBanner(req.params.id))) throw bannerNotFound();
   res.status(200).json({ success: true, message: 'Banner deleted' });
+});
+
+/** PUT /api/admin/banners/:id/media?type=image|gif|video - the file as the raw body. */
+export const putBannerMedia = handle(async (req, res) => {
+  const banner = await setBannerMedia(req.params.id, req.body, req.query.type, req.user._id);
+  if (!banner) throw bannerNotFound();
+  res.status(200).json({ success: true, message: 'Banner media updated', data: { banner } });
 });
 
 /** PUT /api/admin/banners/:id/image - the cropped image as the raw body. */

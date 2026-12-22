@@ -35,4 +35,10 @@ export const rawVideoBody = express.raw({
   limit: env.storage.maxVideoUploadBytes,
 });
 
+/** Banner media: an image, a GIF or a short MP4, up to the video limit. */
+export const rawBannerMediaBody = express.raw({
+  type: [...SUPPORTED_IMAGE_TYPES, 'image/gif', ...SUPPORTED_VIDEO_TYPES],
+  limit: env.storage.maxVideoUploadBytes,
+});
+
 export default rawImageBody;

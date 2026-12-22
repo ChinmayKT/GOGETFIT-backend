@@ -49,6 +49,7 @@ import {
   postBanner,
   postMoveBanner,
   putBannerImage,
+  putBannerMedia,
   removeBanner,
 } from '../controllers/banner.controller.js';
 import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
@@ -117,7 +118,7 @@ import {
 } from '../controllers/diet-plan.controller.js';
 import { requireAuth, requireRole } from '../middleware/auth.middleware.js';
 import adminTalksRoutes from './admin-talks.routes.js';
-import { rawCertificateBody, rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
+import { rawBannerMediaBody, rawCertificateBody, rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
 
 const router = Router();
 
@@ -287,6 +288,7 @@ router.get('/banners/:id', getAdminBanner);
 router.patch('/banners/:id', patchBanner);
 router.delete('/banners/:id', removeBanner);
 router.put('/banners/:id/image', rawImageBody, putBannerImage);
+router.put('/banners/:id/media', rawBannerMediaBody, putBannerMedia);
 router.post('/banners/:id/move', postMoveBanner);
 router.get('/quotes', getAdminQuotes);
 router.post('/quotes', postQuote);

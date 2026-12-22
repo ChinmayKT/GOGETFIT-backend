@@ -17,6 +17,15 @@ export const BANNER_TARGET_KIND = { coachProfile: 'coach', talks: 'talk' };
  */
 export const BANNER_TARGET_REQUIRED = ['coachProfile'];
 
+/**
+ * What the banner shows. Saved before media types existed = 'image'. The file
+ * itself stays in `image` (url + storageKey) whatever its type.
+ */
+export const BANNER_MEDIA_TYPES = ['image', 'gif', 'video'];
+
+/** A video banner plays 3 to 5 seconds, looped. */
+export const BANNER_VIDEO_SECONDS = { min: 3, max: 5 };
+
 const imageSchema = new mongoose.Schema(
   { url: { type: String, required: true }, storageKey: { type: String, default: null } },
   { _id: false },
@@ -33,6 +42,9 @@ const bannerSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: BANNER_NAME_MAX },
     image: { type: imageSchema, default: null },
+    mediaType: { type: String, enum: BANNER_MEDIA_TYPES, default: 'image' },
+    /** A video's length, from its own header; null for images and GIFs. */
+    mediaDurationSeconds: { type: Number, default: null },
     isActive: { type: Boolean, required: true, default: true },
     isAlwaysVisible: { type: Boolean, default: false },
     startDate: { type: Date, default: null },
