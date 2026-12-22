@@ -16,6 +16,7 @@ import foodRoutes from './food.routes.js';
 import freeDietPlanRoutes from './free-diet-plan.routes.js';
 import planRoutes from './plan.routes.js';
 import userRoutes from './user.routes.js';
+import shareRoutes from './share.routes.js';
 
 const router = Router();
 
@@ -46,6 +47,8 @@ router.use('/feed', feedRoutes);
 router.use('/ambassadors', ambassadorRoutes);
 // Callback Requests: a member asks the sales team to call about their cart.
 router.use('/call-requests', callRequestRoutes);
+// Share Analytics: how a member's share-button tap ended.
+router.use('/shares', shareRoutes);
 // Admin Portal surface. Authentication and role checks live inside.
 router.use('/admin', adminRoutes);
 

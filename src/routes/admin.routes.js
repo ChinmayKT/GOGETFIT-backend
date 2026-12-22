@@ -118,6 +118,7 @@ import {
   postAdminEnrollmentDietPlan,
 } from '../controllers/diet-plan.controller.js';
 import { requireAuth, requireRole } from '../middleware/auth.middleware.js';
+import { shareAnalyticsDataset } from '../services/share-event.service.js';
 import adminTalksRoutes from './admin-talks.routes.js';
 import { rawBannerMediaBody, rawCertificateBody, rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
 
@@ -311,5 +312,13 @@ router.get('/ambassadors/:id/activity', getAdminAmbassadorActivity);
 router.get('/ambassador-referrals/:id', getAdminReferral);
 // Brand Ambassador Analytics: coupon usage, enrollments and revenue (read-only).
 router.get('/ambassador-analytics', getAdminAmbassadorAnalytics);
+// Share Analytics: every share event with its members and content (read-only).
+router.get('/share-analytics', async (_req, res, next) => {
+  try {
+    res.json({ success: true, data: await shareAnalyticsDataset() });
+  } catch (error) {
+    next(error);
+  }
+});
 
 export default router;
