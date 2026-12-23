@@ -1,6 +1,4 @@
 node_modules/
-.env
-.env.*
 
 # Generated migration run reports
 migration/reports/runs/
@@ -10,3 +8,7 @@ uploads/
 
 # Generated knowledge-graph output (rebuilt from the source)
 graphify-out/
+
+# Development env stays out of the production branch
+.env.development
+.DS_Store
