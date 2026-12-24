@@ -78,7 +78,7 @@ export const toAdminBanner = (doc) => ({
 });
 
 /** The chosen coach must be active and the chosen talk published, or the banner would lead nowhere. */
-const assertTargetExists = async (destination, targetId) => {
+export const assertTargetExists = async (destination, targetId) => {
   const kind = BANNER_TARGET_KIND[destination];
   if (!kind || !targetId) return;
   const found = kind === 'coach'

@@ -52,6 +52,20 @@ import {
   putBannerMedia,
   removeBanner,
 } from '../controllers/banner.controller.js';
+import {
+  deleteAnnouncementImage,
+  getAdminAnnouncement,
+  getAdminAnnouncements,
+  getAnnouncementAnalytics,
+  patchAnnouncement,
+  postAnnouncement,
+  postDuplicateAnnouncement,
+  postPauseAnnouncement,
+  postPublishAnnouncement,
+  postResumeAnnouncement,
+  putAnnouncementImage,
+  removeAnnouncement,
+} from '../controllers/announcement.controller.js';
 import { getAdminQuote, getAdminQuotes, patchQuote, postQuote, removeQuote } from '../controllers/quote.controller.js';
 import { getAdminDashboardAnalytics } from '../controllers/dashboard.controller.js';
 import { appAnalytics } from '../services/app-analytics.service.js';
@@ -293,6 +307,20 @@ router.delete('/banners/:id', removeBanner);
 router.put('/banners/:id/image', rawImageBody, putBannerImage);
 router.put('/banners/:id/media', rawBannerMediaBody, putBannerMedia);
 router.post('/banners/:id/move', postMoveBanner);
+
+// App Announcements: CRUD, lifecycle (publish / pause / resume), copy, image, analytics.
+router.get('/announcements', getAdminAnnouncements);
+router.post('/announcements', postAnnouncement);
+router.get('/announcements/:id', getAdminAnnouncement);
+router.patch('/announcements/:id', patchAnnouncement);
+router.delete('/announcements/:id', removeAnnouncement);
+router.post('/announcements/:id/publish', postPublishAnnouncement);
+router.post('/announcements/:id/pause', postPauseAnnouncement);
+router.post('/announcements/:id/resume', postResumeAnnouncement);
+router.post('/announcements/:id/duplicate', postDuplicateAnnouncement);
+router.put('/announcements/:id/image', rawImageBody, putAnnouncementImage);
+router.delete('/announcements/:id/image', deleteAnnouncementImage);
+router.get('/announcements/:id/analytics', getAnnouncementAnalytics);
 router.get('/quotes', getAdminQuotes);
 router.post('/quotes', postQuote);
 router.get('/quotes/:id', getAdminQuote);

@@ -17,6 +17,7 @@ import freeDietPlanRoutes from './free-diet-plan.routes.js';
 import planRoutes from './plan.routes.js';
 import userRoutes from './user.routes.js';
 import shareRoutes from './share.routes.js';
+import announcementRoutes from './announcement.routes.js';
 
 const router = Router();
 
@@ -49,6 +50,8 @@ router.use('/ambassadors', ambassadorRoutes);
 router.use('/call-requests', callRequestRoutes);
 // Share Analytics: how a member's share-button tap ended.
 router.use('/shares', shareRoutes);
+// App Announcements: the cards due for this member now, and their interactions.
+router.use('/announcements', announcementRoutes);
 // Admin Portal surface. Authentication and role checks live inside.
 router.use('/admin', adminRoutes);
 

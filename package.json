@@ -5,7 +5,7 @@
   "type": "module",
   "main": "src/server.js",
   "scripts": {
-    "dev": "node --watch src/server.js",
+    "dev": "DOTENV_CONFIG_PATH=.env.development node --watch src/server.js",
     "start": "node src/server.js",
     "start:prod": "powershell -Command \"$env:DOTENV_CONFIG_PATH='.env.production'; node src/server.js\"",
     "test": "node --test --test-concurrency=1 \"tests/unit/*.test.js\" \"tests/integration/*.test.js\"",

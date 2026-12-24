@@ -1,6 +1,4 @@
 node_modules/
-.env
-.env.*
 
 # Generated migration run reports
 migration/reports/runs/

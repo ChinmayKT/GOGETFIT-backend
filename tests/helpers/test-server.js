@@ -30,6 +30,7 @@ import Post from '../../src/models/post.model.js';
 import PostLike from '../../src/models/post-like.model.js';
 import PostSave from '../../src/models/post-save.model.js';
 import UserActivityDay from '../../src/models/user-activity-day.model.js';
+import { Announcement, AnnouncementEvent, AnnouncementUserState } from '../../src/models/announcement.model.js';
 import {
   BrandAmbassadorActivity,
   BrandAmbassadorCoupon,
@@ -83,6 +84,9 @@ export const connectTestDb = async () => {
     BrandAmbassadorReferral.syncIndexes(),
     BrandAmbassadorActivity.syncIndexes(),
     BrandAmbassadorPayout.syncIndexes(),
+    Announcement.syncIndexes(),
+    AnnouncementUserState.syncIndexes(),
+    AnnouncementEvent.syncIndexes(),
   ]);
 };
 
@@ -120,6 +124,9 @@ export const clearTestDb = async () => {
     BrandAmbassadorActivity.deleteMany({}),
     BrandAmbassadorPayout.deleteMany({}),
     UserActivityDay.deleteMany({}),
+    Announcement.deleteMany({}),
+    AnnouncementUserState.deleteMany({}),
+    AnnouncementEvent.deleteMany({}),
   ]);
 };
 
