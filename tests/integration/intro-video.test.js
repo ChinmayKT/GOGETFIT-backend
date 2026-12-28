@@ -180,9 +180,11 @@ test('admin list: lesson order by default, search, paging', async () => {
   assert.deepEqual(list.body.data.introVideos.map((v) => v.title), ['Basics', 'Workout plan', 'Diet plan']);
   const search = await api('GET', '/api/admin/intro-videos?search=PLAN');
   assert.deepEqual(search.body.data.introVideos.map((v) => v.title), ['Workout plan', 'Diet plan']);
+  // Every page is 25: pageSize=2 is ignored (not refused), so page 2 is empty.
   const page2 = await api('GET', '/api/admin/intro-videos?page=2&pageSize=2');
-  assert.deepEqual(page2.body.data.introVideos.map((v) => v.title), ['Diet plan']);
-  assert.deepEqual(page2.body.data.pagination, { page: 2, pageSize: 2, total: 3, totalPages: 2 });
+  assert.deepEqual(page2.body.data.introVideos, []);
+  assert.deepEqual(page2.body.data.pagination, { page: 2, pageSize: 25, limit: 25, total: 3, totalPages: 1, hasMore: false });
+  assert.equal((await api('GET', '/api/admin/intro-videos?pageSize=500')).status, 200, 'clamped, not a 400');
   assert.equal((await api('GET', '/api/admin/intro-videos?sortKey=nope')).status, 400);
 });
 

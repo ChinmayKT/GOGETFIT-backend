@@ -71,7 +71,9 @@ export const validateEnrolledClientListQuery = (query = {}) => {
 
 // --- POST /api/admin/enrolled-clients (admin manual enrollment) --------------------------
 
-const BODY_FIELDS = ['userId', 'planId', 'coachId', 'couponId', 'enrollDate', 'startDate', 'endDate', 'payment'];
+// No startDate / endDate: an admin only enrolls. The plan's dates are set when
+// the coach presses Start Plan (plan-lifecycle.service.js), never here.
+const BODY_FIELDS = ['userId', 'planId', 'coachId', 'couponId', 'enrollDate', 'payment'];
 const PAYMENT_FIELDS = ['method', 'amount', 'paymentDate', 'referenceId', 'notes'];
 /** Methods whose payment can only be traced by its reference. */
 const REFERENCE_REQUIRED = ['upi', 'bank_transfer'];
@@ -107,13 +109,16 @@ const optionalText = (value, field, max) => {
 
 /**
  * The Add Client body. Only what the admin chose is accepted: prices, the
- * discount, the payment status, hasStarted and every audit field are worked out
- * by the server, so sending any of them is refused rather than ignored.
+ * discount, the payment status, hasStarted, the plan's start and end dates and
+ * every audit field are worked out by the server (the dates by the coach's
+ * Start Plan), so sending any of them is refused rather than ignored.
  */
 export const validateManualEnrollment = (body = {}) => {
   if (!isPlainObject(body)) fail('Request body must be an object');
   const unknown = Object.keys(body).filter((k) => !BODY_FIELDS.includes(k));
-  if (unknown.length) fail(`Field(s) not accepted: ${unknown.join(', ')}. Prices, discounts, status and audit fields are set by the server.`);
+  if (unknown.length) {
+    fail(`Field(s) not accepted: ${unknown.join(', ')}. Prices, discounts, status, plan dates and audit fields are set by the server; the coach's Start Plan sets the start and end dates.`);
+  }
 
   const out = {
     userId: requiredId(body.userId, 'userId'),
@@ -121,11 +126,7 @@ export const validateManualEnrollment = (body = {}) => {
     coachId: requiredId(body.coachId, 'coachId'),
     couponId: isBlank(body.couponId) ? null : requiredId(body.couponId, 'couponId'),
     enrollDate: calendarDay(body.enrollDate, 'enrollDate', { required: true }),
-    // Both optional: an enrollment may be recorded before the plan is scheduled.
-    startDate: calendarDay(body.startDate, 'startDate', { required: false }),
-    endDate: calendarDay(body.endDate, 'endDate', { required: false }),
   };
-  if (out.startDate && out.endDate && out.endDate < out.startDate) fail('endDate must be on or after startDate');
 
   const payment = body.payment;
   if (!isPlainObject(payment)) fail('payment is required');

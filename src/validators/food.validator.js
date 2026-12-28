@@ -191,6 +191,25 @@ const parseSortRules = (raw) => {
 };
 
 /**
+ * Most food ids one list request may name (`ids=a,b,c`, the app's My
+ * Favourites). ponytail: ids travel in the query string - 500 x 25 chars stays
+ * under Node's 16 KB header limit; a server-side favourites list if a member
+ * ever stars more.
+ */
+export const MAX_FOOD_IDS = 500;
+
+const OBJECT_ID = /^[a-f\d]{24}$/i;
+
+/** `ids=a,b,c`: distinct, well-formed food ids, at most MAX_FOOD_IDS. */
+const parseFoodIds = (raw) => {
+  if (typeof raw !== 'string') fail('ids must be one comma-separated list');
+  const ids = [...new Set(raw.split(',').map((id) => id.trim()).filter(Boolean))];
+  if (ids.some((id) => !OBJECT_ID.test(id))) fail('ids must be food ids');
+  if (ids.length > MAX_FOOD_IDS) fail(`ids accepts at most ${MAX_FOOD_IDS} foods`);
+  return ids;
+};
+
+/**
  * List query. Page size, filters and sort are all validated here, and the sort
  * key is matched against the service's allow-list rather than passed through.
  *
@@ -214,6 +233,7 @@ export const validateFoodListQuery = (query = {}) => {
   }
 
   if (query.search !== undefined) out.search = String(query.search);
+  if (query.ids !== undefined) out.ids = parseFoodIds(query.ids);
   if (query.foodType !== undefined && query.foodType !== '') {
     out.foodType = validateEnum(query.foodType, FOOD_TYPES, 'foodType');
   }

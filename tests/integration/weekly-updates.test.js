@@ -186,16 +186,30 @@ test('every measurement is required', async () => {
   assert.equal(await WeeklyUpdate.countDocuments({ status: 'submitted' }), 0);
 });
 
-test('no range or decimal limit: any number is taken; non-numbers and blanks are not', async () => {
+test('circumference measurements must be 0-200 cm; weight has no range; no decimal limit; non-numbers and blanks refused', async () => {
   await enroll(member, coachA);
   await photos();
   for (const [key, value] of [['chestCm', '95.6'], ['waistCm', ''], ['hipsCm', null], ['neckCm', true]]) {
     const res = await submit({ reportDate: today(), measurements: { ...VALID, [key]: value } });
     assert.equal(res.status, 400, `${key}=${JSON.stringify(value)}`);
   }
-  const res = await submit({ reportDate: today(), measurements: { ...VALID, weightKg: 412.75, neckCm: 3, leftThighCm: 120.125 } });
+  const CM_KEYS = ['neckCm', 'chestCm', 'rightArmFlexedCm', 'leftArmFlexedCm', 'waistCm', 'hipsCm', 'rightThighCm', 'leftThighCm'];
+  for (const key of CM_KEYS) {
+    for (const value of [-1, -0.01, 200.01, 201, 6060606060, 1e308]) {
+      const res = await submit({ reportDate: today(), measurements: { ...VALID, [key]: value } });
+      assert.equal(res.status, 400, `${key}=${value}`);
+      assert.equal(res.body.error.code, 'VALIDATION_ERROR');
+      assert.equal(res.body.error.message, 'Please enter a measurement between 0 and 200 cm.');
+      assert.equal(res.body.error.details.field, key);
+    }
+  }
+  assert.equal(await WeeklyUpdate.countDocuments({ status: 'submitted' }), 0);
+  // The edges are allowed: 0 and 200 exactly. Weight (kg) is not range-checked.
+  const res = await submit({ reportDate: today(), measurements: { ...VALID, weightKg: 412.75, neckCm: 0, chestCm: 200, leftThighCm: 120.125 } });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   assert.equal(res.body.data.weeklyUpdate.measurements.weightKg, 412.75);
+  assert.equal(res.body.data.weeklyUpdate.measurements.neckCm, 0);
+  assert.equal(res.body.data.weeklyUpdate.measurements.chestCm, 200);
   assert.equal(res.body.data.weeklyUpdate.measurements.leftThighCm, 120.125);
 });
 
@@ -216,7 +230,9 @@ test('a missing required photo is named; the draft keeps what is there for the r
 
 test('dates: malformed refused, another day closed for writes', async () => {
   await enroll(member, coachA);
-  for (const reportDate of ['2026-13-01', '23-10-2026', 'today', 20261023]) {
+  // (The literal 'today' is no longer malformed: it asks the server for the
+  // member's day - docs/timezone.md, user-timezone-daily.test.js.)
+  for (const reportDate of ['2026-13-01', '23-10-2026', 20261023]) {
     assert.equal((await submit({ ...valid(), reportDate })).status, 400, String(reportDate));
   }
   const yesterday = addCalendarDays(today(), -1);
@@ -279,12 +295,16 @@ test('history: the member\'s own submitted updates, newest first, paged; one dat
   await old('2026-10-09', member._id, e._id, 'draft');
   await old('2026-10-15', other._id);
 
+  // Pages are always 25: a smaller limit no longer splits these two.
   const page1 = await server.request('GET', `${base}?limit=1`, { token: memberToken });
   assert.equal(page1.status, 200);
-  assert.deepEqual(page1.body.data.items.map((i) => i.reportDate), ['2026-10-08']);
-  const page2 = await server.request('GET', `${base}?limit=1&cursor=${page1.body.data.nextCursor}`, { token: memberToken });
-  assert.deepEqual(page2.body.data.items.map((i) => i.reportDate), ['2026-10-01']);
-  assert.equal(page2.body.data.nextCursor, null);
+  assert.deepEqual(page1.body.data.items.map((i) => i.reportDate), ['2026-10-08', '2026-10-01']);
+  assert.equal(page1.body.data.nextCursor, null);
+  const page2 = await server.request('GET', `${base}?cursor=2026-10-08_ffffffffffffffffffffffff`, { token: memberToken });
+  assert.deepEqual(page2.body.data.items.map((i) => i.reportDate), ['2026-10-08', '2026-10-01']);
+  const page3 = await server.request('GET', `${base}?cursor=${page1.body.data.items[0].reportDate}_${page1.body.data.items[0].weeklyUpdateId}`, { token: memberToken });
+  assert.deepEqual(page3.body.data.items.map((i) => i.reportDate), ['2026-10-01']);
+  assert.equal(page3.body.data.nextCursor, null);
 
   const one = await server.request('GET', `${base}/2026-10-08`, { token: memberToken });
   assert.equal(one.status, 200);
@@ -363,12 +383,70 @@ test('coach client-wide: every cycle with this coach, newest first, paged; same-
   const seen = [];
   let cursor;
   do {
-    const page = await server.request('GET', `${url}?limit=1${cursor ? `&cursor=${cursor}` : ''}`, { token: coachAToken });
+    const page = await server.request('GET', `${url}${cursor ? `?cursor=${cursor}` : ''}`, { token: coachAToken });
     assert.equal(page.status, 200, JSON.stringify(page.body));
     seen.push(...page.body.data.items.map((i) => i.weeklyUpdateId));
     cursor = page.body.data.nextCursor;
   } while (cursor);
   assert.deepEqual(seen, all.body.data.items.map((i) => i.weeklyUpdateId), 'paging returns each update once');
+});
+
+/** [n] submitted updates for [clientId]/[enrollmentId], `perDay` sharing each report date, inserted directly. */
+const seedWeekly = (n, clientId, enrollmentId, perDay = 1) =>
+  WeeklyUpdate.insertMany(Array.from({ length: n }, (_, i) => ({
+    clientId, enrollmentId, timezone: 'Asia/Kolkata', status: 'submitted', measurements: VALID, submittedAt: new Date(),
+    reportDate: new Date(Date.UTC(2026, 9, 31) - Math.floor(i / perDay) * 86_400_000).toISOString().slice(0, 10),
+  })));
+
+/** Every page of [url] (cursor to the end) as [token], checking each is <= 25. */
+const walkWeekly = async (url, token) => {
+  const pages = [];
+  let cursor;
+  do {
+    const res = await server.request('GET', `${url}${cursor ? `${url.includes('?') ? '&' : '?'}cursor=${cursor}` : ''}`, { token });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.data.items.length <= 25);
+    pages.push(res.body.data.items.map((i) => i.weeklyUpdateId));
+    cursor = res.body.data.nextCursor;
+  } while (cursor && pages.length < 100);
+  return pages;
+};
+
+test('history pages: 25 by default, an oversized limit (50) clamped to 25, malformed refused', async () => {
+  const e = await enroll(member, coachA);
+  await seedWeekly(30, member._id, e._id);
+  for (const qs of ['', '?limit=50', '?limit=500']) {
+    const res = await server.request('GET', `${base}${qs}`, { token: memberToken });
+    assert.equal(res.status, 200, qs);
+    assert.equal(res.body.data.items.length, 25, qs);
+    const last = res.body.data.items[24];
+    assert.equal(res.body.data.nextCursor, `${last.reportDate}_${last.weeklyUpdateId}`, qs);
+  }
+  for (const qs of ['?limit=abc', '?limit=0']) {
+    assert.equal((await server.request('GET', `${base}${qs}`, { token: memberToken })).status, 400, qs);
+  }
+});
+
+test('history: 1000 updates (3 per report date) walk in pages of <= 25, every one once, only the member\'s', async () => {
+  const e = await enroll(member, coachA);
+  const theirs = await enroll(other, coachA);
+  const mine = await seedWeekly(1000, member._id, e._id, 3);
+  await seedWeekly(40, other._id, theirs._id);
+  const started = performance.now();
+  const pages = await walkWeekly(base, memberToken);
+  console.log(`weekly-update history walk: 1000 updates in ${pages.length} pages, ${(performance.now() - started).toFixed(1)} ms`);
+  assert.equal(pages.length, 40);
+  assert.ok(pages.every((p) => p.length === 25));
+  const seen = pages.flat();
+  assert.equal(new Set(seen).size, 1000, 'no duplicates');
+  assert.deepEqual([...seen].sort(), mine.map((d) => String(d._id)).sort(), 'no gaps, nobody else\'s');
+
+  // The coach walks the same client 25 at a time; another coach cannot use a cursor to get in.
+  const coachPages = await walkWeekly(`/api/coach/clients/${member._id}/weekly-updates`, coachAToken);
+  assert.deepEqual(coachPages.flat(), seen);
+  const cursorRes = await server.request('GET', `/api/coach/clients/${member._id}/weekly-updates?limit=50`, { token: coachAToken });
+  assert.equal(cursorRes.body.data.items.length, 25);
+  assert.equal((await server.request('GET', `/api/coach/clients/${member._id}/weekly-updates?cursor=${cursorRes.body.data.nextCursor}`, { token: coachBToken })).status, 404);
 });
 
 test('coach client-wide: not this coach\'s client, bad ids, wrong role and no token are refused', async () => {

@@ -251,7 +251,7 @@ test('concurrent Stop A and Start B: never two running plans; B starts only once
   const docs = await EnrolledClient.find({ userId: member._id }).lean();
   const running = docs.filter((d) => !d.stoppedAt && d.hasStarted);
   assert.ok(running.length <= 1, 'at most one plan runs');
-  if (results[1].status === 'rejected') assert.equal(results[1].reason.code, 'ACTIVE_PLAN_EXISTS');
+  if (results[1].status === 'rejected') assert.equal(results[1].reason.code, 'PLAN_QUEUED');
   else assert.equal(String(running[0]._id), String(b._id));
 });
 
@@ -259,7 +259,7 @@ test('Plan A stopped, Plan B stays bought and unstarted until the coach starts i
   const b = await enroll({ enrollDate: new Date('2026-11-10') });
   await startA();
   await ready(b._id);
-  await assert.rejects(startPlanForCoach(coachUser._id, b._id, { now: STOP }), code('ACTIVE_PLAN_EXISTS'));
+  await assert.rejects(startPlanForCoach(coachUser._id, b._id, { now: STOP }), code('PLAN_QUEUED'));
 
   await stopPlanForCoach(coachUser._id, planA._id, { now: STOP });
   const waiting = await EnrolledClient.findById(b._id).lean();

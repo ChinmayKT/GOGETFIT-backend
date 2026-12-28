@@ -1,13 +1,12 @@
 import mongoose from 'mongoose';
 
 import IntroVideo from '../models/intro-video.model.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * Introductory Videos: the admin reads and writes (paginated, searched and
  * sorted in MongoDB, like the Workout master) and the member list.
  */
-
-export const DEFAULT_PAGE_SIZE = 25;
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const iso = (date) => (date ? new Date(date).toISOString() : null);
@@ -62,8 +61,7 @@ export const toMemberIntroVideo = (doc) => ({
 
 /** One page for the Admin Portal. Default: active ones, lesson order. */
 export const listIntroVideos = async (params = {}) => {
-  const page = params.page ?? 1;
-  const pageSize = params.pageSize ?? DEFAULT_PAGE_SIZE;
+  const { page, pageSize, skip } = pageParams(params);
   const filter = { status: params.status ?? 'active' };
   const term = String(params.search ?? '').trim();
   if (term) {
@@ -75,13 +73,13 @@ export const listIntroVideos = async (params = {}) => {
   const [docs, total] = await Promise.all([
     IntroVideo.find(filter)
       .sort({ [sortField]: dir, createdAt: dir, _id: dir })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .populate(AUDIT_POPULATE)
       .lean(),
     IntroVideo.countDocuments(filter),
   ]);
-  return { rows: docs.map(toIntroVideoDetail), total, page, pageSize, totalPages: Math.max(1, Math.ceil(total / pageSize)) };
+  return { rows: docs.map(toIntroVideoDetail), pagination: pageMeta(page, pageSize, total) };
 };
 
 export const getIntroVideoById = async (id) => {
@@ -141,10 +139,16 @@ export const restoreIntroVideo = async (id, adminId) => {
   return doc ? getIntroVideoById(doc._id) : null;
 };
 
-/** The app's list: active lessons that have a video, in lesson order. */
-export const listIntroVideosForMember = async () => {
-  const docs = await IntroVideo.find({ status: 'active', 'video.url': { $type: 'string' } })
-    .sort({ position: 1, createdAt: 1, _id: 1 })
-    .lean();
-  return docs.map(toMemberIntroVideo);
+/**
+ * One page (25) of the app's list: active lessons that have a video, in
+ * lesson order, _id last so pages never overlap or skip.
+ */
+export const listIntroVideosForMember = async (params = {}) => {
+  const { page, pageSize, skip } = pageParams(params);
+  const filter = { status: 'active', 'video.url': { $type: 'string' } };
+  const [docs, total] = await Promise.all([
+    IntroVideo.find(filter).sort({ position: 1, createdAt: 1, _id: 1 }).skip(skip).limit(pageSize).lean(),
+    IntroVideo.countDocuments(filter),
+  ]);
+  return { introVideos: docs.map(toMemberIntroVideo), pagination: pageMeta(page, pageSize, total) };
 };

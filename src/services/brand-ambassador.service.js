@@ -16,6 +16,7 @@ import { addCalendarDays, businessDayOf, startOfBusinessDay } from '../utils/bus
 import { now as clockNow } from '../utils/clock.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { traced } from '../logging/index.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 import { enrollmentStatusOf } from './ambassador-analytics.service.js';
 
 /**
@@ -319,8 +320,6 @@ const recordReferralForEnrollmentImpl = async (enrollmentId, { session = null, a
 
 // ─── admin ───────────────────────────────────────────────────────────────────
 
-export const MAX_PAGE_SIZE = 100;
-const DEFAULT_PAGE_SIZE = 10;
 
 const STATUS_LABEL = { active: 'Active', inactive: 'Inactive' };
 const REFERRAL_LABEL = { pending: 'Pending', successful: 'Successful' };
@@ -415,20 +414,28 @@ const AMBASSADOR_SORTS = {
 /**
  * GET /admin/ambassadors. Search covers name, email, mobile, user id and code.
  *
- * ponytail: joins users and referral totals before matching, so the search
- * scans every ambassador. Fine for thousands; past that, keep a search
- * projection on the ambassador record.
+ * The user join runs before paging only when the search or a name sort needs
+ * it, and the referral totals only for a totals sort; otherwise both join the
+ * 25-row page.
+ *
+ * ponytail: a search or a totals sort still joins every matching ambassador.
+ * Fine for thousands; past that, keep a search projection and running totals
+ * on the ambassador record.
  */
 export const listAmbassadors = async (params = {}, at = clockNow()) => {
   const { search, status, joinedWithinDays, sortKey = 'registeredAt', sortDir = 'desc' } = params;
-  const page = Math.max(1, Number(params.page) || 1);
-  const pageSize = Math.min(MAX_PAGE_SIZE, Math.max(1, Number(params.pageSize) || DEFAULT_PAGE_SIZE));
+  const { page, pageSize, skip } = pageParams(params);
 
   const pre = {};
   if (status) pre.status = status;
   if (joinedWithinDays) pre.createdAt = { $gte: new Date(at.getTime() - joinedWithinDays * 86_400_000) };
 
-  const stages = [{ $match: pre }, ...userLookup('userId', 'user')];
+  const field = AMBASSADOR_SORTS[sortKey] ?? 'createdAt';
+  const dir = sortDir === 'asc' ? 1 : -1;
+  const userFirst = Boolean(search) || field.startsWith('user.');
+  const statsFirst = field.startsWith('stats.');
+
+  const stages = [{ $match: pre }, ...(userFirst ? userLookup('userId', 'user') : [])];
   if (search) {
     const rx = new RegExp(escapeRegex(search), 'i');
     const digits = search.replace(/\D/g, '');
@@ -437,22 +444,25 @@ export const listAmbassadors = async (params = {}, at = clockNow()) => {
     if (mongoose.isValidObjectId(search)) or.push({ userId: new mongoose.Types.ObjectId(search) });
     stages.push({ $match: { $or: or } });
   }
-  stages.push(...STATS_STAGES);
+  if (statsFirst) stages.push(...STATS_STAGES);
 
-  const field = AMBASSADOR_SORTS[sortKey] ?? 'createdAt';
-  const dir = sortDir === 'asc' ? 1 : -1;
   const [result] = await BrandAmbassadorCoupon.aggregate([
     ...stages,
-    { $sort: { [field]: dir, _id: dir } },
     {
       $facet: {
-        rows: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }],
+        rows: [
+          { $sort: { [field]: dir, _id: dir } },
+          { $skip: skip },
+          { $limit: pageSize },
+          ...(userFirst ? [] : userLookup('userId', 'user')),
+          ...(statsFirst ? [] : STATS_STAGES),
+        ],
         total: [{ $count: 'n' }],
       },
     },
   ]);
   const total = result.total[0]?.n ?? 0;
-  return { rows: result.rows.map(toAdminAmbassador), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+  return { rows: result.rows.map(toAdminAmbassador), total, ...pageMeta(page, pageSize, total) };
 };
 
 /** The four summary cards, across every ambassador. */
@@ -596,8 +606,7 @@ export const listAmbassadorReferrals = async (ambassadorId, params = {}) => {
   if (!mongoose.isValidObjectId(ambassadorId)) return null;
   if (!(await BrandAmbassadorCoupon.exists({ _id: ambassadorId }))) return null;
 
-  const page = Math.max(1, Number(params.page) || 1);
-  const pageSize = Math.min(MAX_PAGE_SIZE * 10, Math.max(1, Number(params.pageSize) || DEFAULT_PAGE_SIZE));
+  const { page, pageSize, skip } = pageParams(params);
 
   const pre = { ambassadorCouponId: new mongoose.Types.ObjectId(ambassadorId) };
   if (params.planId && mongoose.isValidObjectId(params.planId)) pre.planId = new mongoose.Types.ObjectId(params.planId);
@@ -624,15 +633,26 @@ export const listAmbassadorReferrals = async (ambassadorId, params = {}) => {
     post.push({ $or: or });
   }
 
+  // The joins run before paging only when a filter reads them (payment,
+  // enrollment status, customer search); otherwise they join the cut page.
+  const joinFirst = post.length > 0;
   const [result] = await BrandAmbassadorReferral.aggregate([
     { $match: pre },
-    ...REFERRAL_STAGES,
-    ...(post.length ? [{ $match: { $and: post } }] : []),
-    { $sort: { purchasedAt: -1, _id: -1 } },
-    { $facet: { rows: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }], total: [{ $count: 'n' }] } },
+    ...(joinFirst ? [...REFERRAL_STAGES, { $match: { $and: post } }] : []),
+    {
+      $facet: {
+        rows: [
+          { $sort: { purchasedAt: -1, _id: -1 } },
+          { $skip: skip },
+          { $limit: pageSize },
+          ...(joinFirst ? [] : REFERRAL_STAGES),
+        ],
+        total: [{ $count: 'n' }],
+      },
+    },
   ]);
   const total = result.total[0]?.n ?? 0;
-  return { rows: result.rows.map(toAdminReferral), total, page, pageSize, totalPages: Math.ceil(total / pageSize) };
+  return { rows: result.rows.map(toAdminReferral), total, ...pageMeta(page, pageSize, total) };
 };
 
 /** The plans this ambassador's referrals were for, for the plan filter. */
@@ -641,7 +661,7 @@ export const listAmbassadorReferralPlans = async (ambassadorId) => {
   const rows = await BrandAmbassadorReferral.aggregate([
     { $match: { ambassadorCouponId: new mongoose.Types.ObjectId(ambassadorId) } },
     { $group: { _id: '$planId', name: { $first: '$planNameSnapshot' } } },
-    { $sort: { name: 1 } },
+    { $sort: { name: 1, _id: 1 } },
   ]);
   return rows.map((r) => ({ id: String(r._id), name: r.name }));
 };
@@ -826,24 +846,30 @@ const recordPayoutImpl = async (ambassadorId, { period, amount, paidAt, referenc
   return listAmbassadorPayouts(ambassadorId);
 };
 
-/** The audit trail, newest first, with the actor resolved to a name. */
-export const listAmbassadorActivity = async (ambassadorId) => {
+/** One page of the audit trail, newest first, with the actor resolved to a name. */
+export const listAmbassadorActivity = async (ambassadorId, params = {}) => {
   if (!mongoose.isValidObjectId(ambassadorId)) return null;
   if (!(await BrandAmbassadorCoupon.exists({ _id: ambassadorId }))) return null;
 
-  const rows = await BrandAmbassadorActivity.aggregate([
+  const { page, pageSize, skip } = pageParams(params);
+  const [result] = await BrandAmbassadorActivity.aggregate([
     { $match: { ambassadorCouponId: new mongoose.Types.ObjectId(ambassadorId) } },
-    { $sort: { at: -1, _id: -1 } },
-    { $limit: 500 },
-    ...userLookup('actorId', 'actor'),
+    {
+      $facet: {
+        rows: [{ $sort: { at: -1, _id: -1 } }, { $skip: skip }, { $limit: pageSize }, ...userLookup('actorId', 'actor')],
+        total: [{ $count: 'n' }],
+      },
+    },
   ]);
-  return rows.map((r) => ({
+  const total = result.total[0]?.n ?? 0;
+  const rows = result.rows.map((r) => ({
     id: String(r._id),
     at: iso(r.at),
     action: ACTION_LABEL[r.action] ?? r.action,
     detail: r.detail ?? '',
     actor: r.actorRole === 'system' ? 'System' : (r.actor?.profile?.name ?? (r.actorRole === 'admin' ? 'Admin' : 'Member')),
   }));
+  return { rows, total, ...pageMeta(page, pageSize, total) };
 };
 
 // Execution logging: start / completion / failure of these operations, tied to the request.

@@ -2,12 +2,12 @@ import mongoose from 'mongoose';
 
 import { TALK_EVENT_KINDS, TALK_LIMITS as L } from '../models/talks.models.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { MAX_PAGE, PAGE_SIZE } from '../utils/pagination.js';
 
 /** Backend-owned validation for TALKS (admin writes, member reads and engagement). */
 
 export const TALK_ADMIN_FILTERS = ['all', 'draft', 'published', 'unpublished', 'archived', 'attention'];
 export const TALK_SORT_KEYS = ['displayOrder', 'title', 'createdAt', 'updatedAt', 'listedAt'];
-const MAX_PAGE_SIZE = 50;
 const MAX_SEARCH = 100;
 const MAX_URL = 500;
 
@@ -53,10 +53,16 @@ export const assertObjectId = (id, label = 'id') => {
   return String(id);
 };
 
-const page = (query) => ({
-  page: query.page === undefined ? 1 : integer(query.page, 'page', { min: 1, max: 100000 }),
-  pageSize: query.pageSize === undefined ? 20 : integer(query.pageSize, 'pageSize', { min: 1, max: MAX_PAGE_SIZE }),
-});
+/**
+ * Page number and the standard page size. A malformed value is a 400; a page
+ * past MAX_PAGE is clamped, and any valid pageSize (an older app's 10, or 50)
+ * becomes PAGE_SIZE rather than an error.
+ */
+const page = (query) => {
+  if (query.pageSize !== undefined) integer(query.pageSize, 'pageSize', { min: 1, max: Number.MAX_SAFE_INTEGER });
+  const n = query.page === undefined ? 1 : integer(query.page, 'page', { min: 1, max: Number.MAX_SAFE_INTEGER });
+  return { page: Math.min(n, MAX_PAGE), pageSize: PAGE_SIZE };
+};
 
 const youtubeUrl = (value) => text(value, 'YouTube URL', { max: MAX_URL, required: true });
 

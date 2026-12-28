@@ -17,9 +17,7 @@ import {
   recordCapacityChange,
 } from './coach-capacity.service.js';
 import { traced } from '../logging/index.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -275,8 +273,8 @@ const updateCoachWithCapacity = async (id, update, monthlySlots, adminId, at = n
 
 /**
  * Search is over the joined user (name, email, phone) as well as the coach's
- * own specialization. User matches are resolved to ids first; there are a few
- * hundred users, so the id list stays small.
+ * own specialization. User matches are resolved to ids first, among the
+ * coaches' own users only, so the id lists are bounded by the coach count.
  */
 const buildCoachFilter = async ({ search, status, level } = {}) => {
   const filter = {};
@@ -292,7 +290,11 @@ const buildCoachFilter = async ({ search, status, level } = {}) => {
     const digits = term.replace(/\D/g, '');
     if (digits !== '') userOr.push({ 'phone.normalized': new RegExp(escapeRegex(digits)) });
 
-    const userIds = await User.find({ $or: userOr }).distinct('_id');
+    // Resolved from the coach side: only the users behind coaches in scope
+    // are searched, never the whole member base (a one-digit phone search
+    // would otherwise match almost every user and ship that id list twice).
+    const coachUserIds = await Coach.find({ ...filter }).distinct('userId');
+    const userIds = await User.find({ _id: { $in: coachUserIds }, $or: userOr }).distinct('_id');
     filter.$or = [{ userId: { $in: userIds } }, { 'profile.specialization': rx }];
   }
 
@@ -300,9 +302,8 @@ const buildCoachFilter = async ({ search, status, level } = {}) => {
 };
 
 export const listCoaches = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  // Always 25 a page: a larger requested size is clamped, never honoured.
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.createdAt;
   const sortDir = params.sortDir === 'asc' ? 1 : -1;
@@ -312,7 +313,7 @@ export const listCoaches = async (params = {}) => {
   const [docs, total] = await Promise.all([
     Coach.find(filter)
       .sort({ [sortField]: sortDir, _id: 1 })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     Coach.countDocuments(filter),
@@ -327,10 +328,7 @@ export const listCoaches = async (params = {}) => {
 
   return {
     rows: docs.map((doc) => toCoach(doc, byId.get(String(doc.userId)))),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 
@@ -428,7 +426,12 @@ const MEMBER_USER_PROJECTION = {
  * blocked or deactivated account must not keep advertising itself as a coach.
  */
 const visibleCoachFilter = async (search) => {
-  const filter = { status: 'active' };
+  // Resolved from the coach side: the users behind active coach profiles,
+  // narrowed to the active accounts among them. Never a scan of every user -
+  // the candidate set is bounded by the number of coaches.
+  const coachUserIds = await Coach.find({ status: 'active' }).distinct('userId');
+  const userFilter = { _id: { $in: coachUserIds }, status: 'active' };
+  const filter = { status: 'active', userId: { $in: await User.find(userFilter).distinct('_id') } };
 
   // Search covers what a member can see on a card: the coach's name and city,
   // and the coach's specialization and languages.
@@ -436,8 +439,7 @@ const visibleCoachFilter = async (search) => {
   if (term !== '') {
     const rx = new RegExp(escapeRegex(term), 'i');
     const matchingUserIds = await User.find(
-      { status: 'active', $or: [{ 'profile.name': rx }, { 'profile.city': rx }] },
-      { _id: 1 },
+      { ...userFilter, $or: [{ 'profile.name': rx }, { 'profile.city': rx }] },
     ).distinct('_id');
     filter.$or = [
       { userId: { $in: matchingUserIds } },
@@ -446,21 +448,20 @@ const visibleCoachFilter = async (search) => {
     ];
   }
 
-  filter.userId = { $in: await User.find({ status: 'active' }, { _id: 1 }).distinct('_id') };
   return filter;
 };
 
 export const listCoachesForMember = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  // Always 25 a page: a larger requested size is clamped, never honoured.
+  const { page, pageSize, skip } = pageParams(params);
 
   const filter = await visibleCoachFilter(params.search);
 
   const [docs, total] = await Promise.all([
+    // _id breaks createdAt ties, so a page boundary never repeats or skips a coach.
     Coach.find(filter)
       .sort({ createdAt: -1, _id: 1 })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     Coach.countDocuments(filter),
@@ -478,10 +479,7 @@ export const listCoachesForMember = async (params = {}) => {
       const id = String(doc._id);
       return toMemberCoach(doc, byId.get(String(doc.userId)), availability.get(id), clientsCoached.get(id) ?? 0);
     }),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 

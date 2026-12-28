@@ -48,11 +48,27 @@ export const startOfBusinessDay = (value, timeZone = env.businessTimezone) => {
   return instant;
 };
 
+// One formatter per zone: building an Intl.DateTimeFormat costs ~15x a
+// format call, and list endpoints call businessDayOf thousands of times. Only
+// zones Intl accepted are kept (a bad one throws before it is stored), and
+// the map is emptied past 1000 entries (case variants of one zone are
+// distinct keys), so it stays bounded.
+const dayFormatters = new Map();
+const dayFormatter = (timeZone) => {
+  let f = dayFormatters.get(timeZone);
+  if (!f) {
+    f = new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' });
+    if (dayFormatters.size >= 1000) dayFormatters.clear();
+    dayFormatters.set(timeZone, f);
+  }
+  return f;
+};
+
 /** The yyyy-mm-dd business day (in [timeZone]) that [instant] falls on. */
 export const businessDayOf = (instant, timeZone = env.businessTimezone) => {
   if (!instant) return null;
   const p = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' })
+    dayFormatter(timeZone)
       .formatToParts(new Date(instant))
       .map((x) => [x.type, x.value]),
   );

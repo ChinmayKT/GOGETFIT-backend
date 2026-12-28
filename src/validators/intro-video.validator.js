@@ -1,10 +1,10 @@
 import { INTRO_VIDEO_LIMITS as L, INTRO_VIDEO_STATUSES } from '../models/intro-video.model.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { MAX_PAGE } from '../utils/pagination.js';
 
 /** Backend-owned validation for Introductory Videos (the workout rules' shape). */
 
 export const INTRO_VIDEO_SORT_KEYS = ['position', 'title', 'createdAt', 'updatedAt'];
-const MAX_PAGE_SIZE = 100;
 const MAX_SEARCH = 100;
 
 const fail = (message) => {
@@ -103,11 +103,21 @@ export const validateUpdateIntroVideo = (body = {}) => {
   return patch;
 };
 
-/** Admin list query: page, pageSize, search, status, sortKey, sortDir. */
+/**
+ * ?page&pageSize - every page is 25: a malformed value is a 400, a large page
+ * is clamped (MAX_PAGE), a large pageSize is accepted and ignored, never refused.
+ */
+export const validateMemberIntroVideoQuery = (query = {}) => {
+  const out = {};
+  if (query.page !== undefined) out.page = Math.min(integer(query.page, 'page', { min: 1, max: Number.MAX_SAFE_INTEGER }), MAX_PAGE);
+  if (query.pageSize !== undefined) integer(query.pageSize, 'pageSize', { min: 1, max: Number.MAX_SAFE_INTEGER });
+  return out;
+};
+
+/** Admin list query: page, pageSize (always 25), search, status, sortKey, sortDir. */
 export const validateIntroVideoListQuery = (query = {}) => {
   const out = {};
-  if (query.page !== undefined) out.page = integer(query.page, 'page', { min: 1, max: 100000 });
-  if (query.pageSize !== undefined) out.pageSize = integer(query.pageSize, 'pageSize', { min: 1, max: MAX_PAGE_SIZE });
+  Object.assign(out, validateMemberIntroVideoQuery(query));
   if (query.search !== undefined) {
     if (typeof query.search !== 'string') fail('search must be text');
     const search = query.search.trim();

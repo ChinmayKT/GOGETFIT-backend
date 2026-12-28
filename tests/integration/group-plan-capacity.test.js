@@ -243,7 +243,7 @@ test('an admin recording a group plan holds its seats too', async () => {
   const admin = await seedUser(['user', 'admin']);
   const member = await seedUser();
   const input = (persons) => ({
-    userId: member._id, planId: plans[persons]._id, coachId: coach._id, couponId: null, enrollDate: now, startDate: null, endDate: null,
+    userId: member._id, planId: plans[persons]._id, coachId: coach._id, couponId: null, enrollDate: now,
     payment: { method: 'cash', amount: 4999, paidAt: now, referenceId: null, notes: null },
   });
 

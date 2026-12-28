@@ -1,5 +1,6 @@
 import { WEEKLY_MEASUREMENTS, WEEKLY_MEDIA_SLOTS } from '../constants/weekly-update-definition.js';
 import { isCalendarDay } from '../utils/business-date.js';
+import { MEASUREMENT_RANGE_MESSAGE, isMeasurementInRange } from '../constants/measurement-limits.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
 
 /**
@@ -10,8 +11,9 @@ import { ERROR_CODES, badRequest } from '../utils/errors.js';
  * owner, enrollment and coach itself, snapshots the profile, and the photos
  * are already on the draft through the upload route.
  *
- * Every measurement is required and must be a number. No range or decimal
- * limit is applied (not decided yet for Weekly Update).
+ * Every measurement is required and must be a number. The circumference ones
+ * (neck, chest, arms, waist, hips, thighs) must be 0-200 cm; weight has no
+ * range limit. No decimal limit.
  */
 
 const invalid = (message) => badRequest(ERROR_CODES.VALIDATION_ERROR, message);
@@ -21,6 +23,9 @@ const ALLOWED_KEYS = ['reportDate', 'measurements', 'submissionId'];
 export const validateWeeklyMeasurement = (def, value) => {
   if (value === undefined || value === null || value === '') throw invalid(`${def.key} is required`);
   if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid(`${def.key} must be a number`);
+  if (def.rangeChecked && !isMeasurementInRange(value)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, MEASUREMENT_RANGE_MESSAGE, { field: def.key });
+  }
   return value;
 };
 
@@ -29,14 +34,18 @@ export const validateReportDate = (value, name = 'reportDate') => {
   return value;
 };
 
-/** @returns {{ reportDate: string, measurements: Record<string, number>, submissionId: string|null }} */
+/** @returns {{ reportDate: string|null, measurements: Record<string, number>, submissionId: string|null }} */
 export const validateWeeklyUpdateSubmission = (body) => {
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw invalid('Request body must be an object');
   for (const key of Object.keys(body)) {
     if (!ALLOWED_KEYS.includes(key)) throw invalid(`${key} cannot be set`);
   }
 
-  const reportDate = validateReportDate(body.reportDate);
+  // Optional: omitted, null or the literal `today` lets the server resolve the
+  // member's day (docs/timezone.md); an explicit date must be a real day.
+  let reportDate = null;
+  if (body.reportDate === 'today') reportDate = 'today';
+  else if (body.reportDate !== undefined && body.reportDate !== null) reportDate = validateReportDate(body.reportDate);
 
   const raw = body.measurements;
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw invalid('measurements must be an object');

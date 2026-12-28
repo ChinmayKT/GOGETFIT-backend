@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import { BANNER_DESTINATIONS, BANNER_NAME_MAX, BANNER_TARGET_KIND, BANNER_TARGET_REQUIRED } from '../models/banner.model.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { MAX_PAGE } from '../utils/pagination.js';
 
 const fail = (message) => {
   throw badRequest(ERROR_CODES.VALIDATION_ERROR, message);
@@ -109,9 +110,9 @@ export const validateUpdateBanner = (body = {}) => {
   return patch;
 };
 
-/** ?search&status&page&pageSize */
+/** ?search&status&page&pageSize - every page is 25: pageSize is checked for shape only, never a cap. */
 export const validateBannerListQuery = (query = {}) => {
-  const out = { search: '', status: '', page: 1, pageSize: 20 };
+  const out = { search: '', status: '', page: 1 };
   if (query.search !== undefined) {
     if (typeof query.search !== 'string') fail('search must be a string');
     out.search = query.search.trim();
@@ -121,11 +122,11 @@ export const validateBannerListQuery = (query = {}) => {
     if (!['active', 'inactive'].includes(query.status)) fail('status must be active or inactive');
     out.status = query.status;
   }
-  for (const [key, max] of [['page', 100_000], ['pageSize', 100]]) {
+  for (const key of ['page', 'pageSize']) {
     if (query[key] === undefined) continue;
     const n = Number(query[key]);
-    if (!Number.isInteger(n) || n < 1 || n > max) fail(`${key} must be a whole number from 1 to ${max}`);
-    out[key] = n;
+    if (!Number.isInteger(n) || n < 1) fail(`${key} must be a whole number from 1`);
+    if (key === 'page') out.page = Math.min(n, MAX_PAGE);
   }
   return out;
 };

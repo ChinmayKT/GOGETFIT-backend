@@ -4,21 +4,21 @@ import { validateCreateFaq, validateFaqSearchQuery, validateUpdateFaq } from '..
 
 const faqNotFound = () => notFound(ERROR_CODES.FAQ_NOT_FOUND, 'FAQ not found');
 
-/** GET /api/faqs?search= - public, read-only (as legacy GetFAQ was). */
+/** GET /api/faqs?search&page - public, read-only (as legacy GetFAQ was); 25 per page. */
 export const getPublicFaqs = async (req, res, next) => {
   try {
-    const rows = await findFaqs(validateFaqSearchQuery(req.query));
-    res.status(200).json({ success: true, data: { faqs: rows.map(toPublicFaq) } });
+    const { rows, pagination } = await findFaqs(validateFaqSearchQuery(req.query));
+    res.status(200).json({ success: true, data: { faqs: rows.map(toPublicFaq), pagination } });
   } catch (error) {
     next(error);
   }
 };
 
-/** GET /api/admin/faqs?search= */
+/** GET /api/admin/faqs?search&page - 25 per page; total is every match, not the page. */
 export const getAdminFaqs = async (req, res, next) => {
   try {
-    const rows = await findFaqs(validateFaqSearchQuery(req.query));
-    res.status(200).json({ success: true, data: { faqs: rows.map(toAdminFaq), total: rows.length } });
+    const { rows, total, pagination } = await findFaqs(validateFaqSearchQuery(req.query));
+    res.status(200).json({ success: true, data: { faqs: rows.map(toAdminFaq), total, pagination } });
   } catch (error) {
     next(error);
   }

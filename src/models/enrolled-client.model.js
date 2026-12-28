@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
 
-import { businessDayOf, startOfBusinessDay } from '../utils/business-date.js';
+import { DEFAULT_USER_TIMEZONE, startOfStorageDay, storageDayOf, userToday } from '../utils/user-timezone.js';
 import { LEGACY_SOURCE } from './user.model.js';
 
 /**
@@ -324,11 +324,14 @@ export const enrollmentSeats = (doc) => (Number.isSafeInteger(doc?.capacitySeats
 export const ENROLLMENT_SEATS_EXPR = { $ifNull: ['$capacitySeats', 1] };
 
 /**
- * THE plan lifecycle of one enrollment on [now]'s business day - the single
- * rule behind enrollmentStatus, Intake's permissions, food-log authorization
- * and coach Start. Calendar days in the business timezone (Asia/Kolkata),
- * never raw timestamps, and the end day is inclusive: a plan ending on
- * 10 Feb is active until 23:59:59.999 IST that day and completed from 11 Feb.
+ * THE plan lifecycle of one enrollment on the member's day at [now] - the
+ * single rule behind enrollmentStatus, Intake's permissions, food-log
+ * authorization and coach Start. Calendar days, never raw timestamps: the
+ * member's today in [timeZone] (their own zone; Asia/Kolkata by default, so
+ * every caller that passes none - analytics, admin - keeps IST) compared with
+ * the plan's stored days decoded as stored (storageDayOf, always IST). The end
+ * day is inclusive: a plan ending on 10 Feb is active until 23:59:59.999 on
+ * 10 Feb in the member's zone and completed from their 11 Feb.
  *
  *   not_started - bought, the coach has not started it (or it has no dates)
  *   scheduled   - started, its first day is still ahead
@@ -337,13 +340,19 @@ export const ENROLLMENT_SEATS_EXPR = { $ifNull: ['$capacitySeats', 1] };
  *   stopped     - the coach stopped it (stoppedAt): over for good, whatever
  *                 its dates say
  */
-export const enrollmentLifecycle = (doc, now = new Date()) => {
+export const enrollmentLifecycle = (doc, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) =>
+  enrollmentLifecycleOnDay(doc, userToday(now, timeZone));
+
+/**
+ * enrollmentLifecycle on a given day key [day] (yyyy-mm-dd) - for a decision
+ * tied to a day already resolved, such as the Daily Update a reward is for.
+ */
+export const enrollmentLifecycleOnDay = (doc, day) => {
   if (doc?.isDeleted) return 'deleted';
   if (doc?.stoppedAt) return 'stopped';
   if (!doc?.hasStarted || !doc?.startDate || !doc?.endDate) return 'not_started';
-  const today = businessDayOf(now);
-  if (today < businessDayOf(doc.startDate)) return 'scheduled';
-  return today > businessDayOf(doc.endDate) ? 'completed' : 'active';
+  if (day < storageDayOf(doc.startDate)) return 'scheduled';
+  return day > storageDayOf(doc.endDate) ? 'completed' : 'active';
 };
 
 /**
@@ -354,8 +363,8 @@ export const enrollmentLifecycle = (doc, now = new Date()) => {
  * row without a coach Start (e.g. an admin enrollment dated ahead) waits for
  * its first day, as before.
  */
-export const unlocksPlan = (doc, now = new Date()) => {
-  const lifecycle = enrollmentLifecycle(doc, now);
+export const unlocksPlan = (doc, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
+  const lifecycle = enrollmentLifecycle(doc, now, timeZone);
   if (lifecycle === 'active') return true;
   return lifecycle === 'scheduled' && Boolean(doc.startedAt) && new Date(doc.startedAt) <= now;
 };
@@ -367,14 +376,15 @@ export const unlocksPlan = (doc, now = new Date()) => {
  * bought plan the coach has not started is never current. planAccessOf and
  * the member's enrollment list both pick with this.
  */
-export const currentEnrollmentOf = (docs, now = new Date()) =>
-  docs.find((d) => enrollmentLifecycle(d, now) === 'active') ?? docs.find((d) => unlocksPlan(d, now)) ?? null;
+export const currentEnrollmentOf = (docs, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) =>
+  docs.find((d) => enrollmentLifecycle(d, now, timeZone) === 'active') ?? docs.find((d) => unlocksPlan(d, now, timeZone)) ?? null;
 
 /**
- * The query form of "its last day is not over yet": endDate (the instant its
- * last day begins) on or after the instant today begins.
+ * The query form of "its last day is not over yet": endDate (the stored
+ * instant its last day begins) on or after the stored instant of the
+ * member's today (in [timeZone], IST by default).
  */
-export const notEndedCutoff = (now = new Date()) => startOfBusinessDay(businessDayOf(now));
+export const notEndedCutoff = (now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => startOfStorageDay(userToday(now, timeZone));
 
 /**
  * The legacy status vocabulary (the admin list and coach counts), from
@@ -387,11 +397,11 @@ export const notEndedCutoff = (now = new Date()) => startOfBusinessDay(businessD
  * have called it "active"; it is reported as 'not_started' here so the two are
  * distinguishable, which the legacy read could not do on its own.
  */
-export const enrollmentStatus = (doc, now = new Date()) => {
-  const lifecycle = enrollmentLifecycle(doc, now);
+export const enrollmentStatus = (doc, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
+  const lifecycle = enrollmentLifecycle(doc, now, timeZone);
   if (lifecycle === 'not_started' && doc?.hasStarted && doc?.endDate) {
     // A legacy row started without a start date: by its end date alone.
-    return doc.endDate < notEndedCutoff(now) ? 'inactive' : 'active';
+    return doc.endDate < notEndedCutoff(now, timeZone) ? 'inactive' : 'active';
   }
   return { scheduled: 'active', completed: 'inactive' }[lifecycle] ?? lifecycle;
 };

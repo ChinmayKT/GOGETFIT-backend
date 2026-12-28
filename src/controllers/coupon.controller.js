@@ -12,7 +12,7 @@ export const getCoupons = async (req, res, next) => {
       success: true,
       data: {
         coupons: result.rows,
-        pagination: { page: result.page, pageSize: result.pageSize, total: result.total, totalPages: result.totalPages },
+        pagination: { page: result.page, pageSize: result.pageSize, total: result.total, totalPages: result.totalPages, hasMore: result.hasMore },
       },
     });
   } catch (error) {

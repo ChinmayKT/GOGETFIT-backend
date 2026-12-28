@@ -8,7 +8,7 @@ import {
 } from '../services/cart.service.js';
 import { getEnrolledClientById } from '../services/enrolled-client.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
-import { validateAddToCart, validatePurchase, validateQuote } from '../validators/cart.validator.js';
+import { validateAddToCart, validatePageQuery, validatePurchase, validateQuote } from '../validators/cart.validator.js';
 
 /**
  * The member's own cart. Every handler takes the owner from `req.user._id`,
@@ -49,11 +49,11 @@ export const deleteCartItem = async (req, res, next) => {
   }
 };
 
-/** GET /api/users/me/coupons - the public, currently valid coupons only. */
+/** GET /api/users/me/coupons?page= - the public, currently valid coupons only, 25 a page. */
 export const getMemberCoupons = async (req, res, next) => {
   try {
-    const coupons = await listMemberCoupons();
-    res.status(200).json({ success: true, data: { coupons } });
+    const { coupons, pagination } = await listMemberCoupons(validatePageQuery(req.query));
+    res.status(200).json({ success: true, data: { coupons, pagination } });
   } catch (error) {
     next(error);
   }

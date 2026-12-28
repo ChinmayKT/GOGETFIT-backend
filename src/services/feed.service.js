@@ -18,6 +18,7 @@ import User from '../models/user.model.js';
 import { assertValidImage } from '../utils/image.js';
 import { assertValidVideo } from '../utils/video.js';
 import { ERROR_CODES, badRequest, conflict, forbidden, notFound } from '../utils/errors.js';
+import { PAGE_SIZE } from '../utils/pagination.js';
 import { postMediaExists, removePostMedia, savePostMedia } from './feed-media-storage.service.js';
 import { runJob, traced } from '../logging/index.js';
 
@@ -30,8 +31,6 @@ import { runJob, traced } from '../logging/index.js';
  * author is stored on it: names and pictures are read when the post is shown.
  */
 
-export const DEFAULT_PAGE_SIZE = 20;
-export const MAX_PAGE_SIZE = 50;
 /** A draft whose upload never finished is deleted, with its files, after this. */
 export const DRAFT_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_DIMENSION = 20000;
@@ -104,11 +103,12 @@ const postType = (value) => {
   return value;
 };
 
+/** A malformed `limit` is a 400; any valid one (an older app's 20 or 50 too) gets the standard page. */
 const pageSize = (value) => {
-  if (value === undefined) return DEFAULT_PAGE_SIZE;
+  if (value === undefined) return PAGE_SIZE;
   const n = Number(value);
   if (!Number.isInteger(n) || n < 1) throw invalid('limit must be a positive integer');
-  return Math.min(n, MAX_PAGE_SIZE);
+  return PAGE_SIZE;
 };
 
 const feedType = (value) => {
@@ -743,23 +743,34 @@ export const unsavePost = async (user, postId) => {
 
 /**
  * `GET /users/me/saved-posts` - the caller's saves, most recent first. A saved
- * post that is no longer visible (removed, hidden, author inactive) is left
- * out, so a page can hold fewer than `limit`; `nextCursor` still continues.
+ * post that is no longer visible (removed, hidden, coach inactive) is skipped
+ * inside the query, so a page is still full; only a member author found
+ * inactive while presenting can shorten it, and `nextCursor` then continues.
  */
 export const listSavedPosts = async (user, { limit, cursor } = {}) => {
   const size = pageSize(limit);
   const query = { userId: user._id };
   const filter = cursor === undefined ? query : { $and: [query, afterCursor('createdAt', cursor)] };
-  const saves = await PostSave.find(filter).sort({ createdAt: -1, _id: -1 }).limit(size + 1).lean();
-  const shown = saves.slice(0, size);
+  const visible = await visibleQuery();
+  const rows = await PostSave.aggregate([
+    { $match: filter },
+    { $sort: { createdAt: -1, _id: -1 } },
+    {
+      $lookup: {
+        from: Post.collection.name,
+        let: { postId: '$postId' },
+        pipeline: [{ $match: { $expr: { $eq: ['$_id', '$$postId'] } } }, { $match: visible }],
+        as: 'post',
+      },
+    },
+    { $unwind: '$post' },
+    { $limit: size + 1 },
+  ]);
+  const shown = rows.slice(0, size);
   const last = shown.at(-1);
-
-  const visible = await Post.find({ ...(await visibleQuery()), _id: { $in: shown.map((s) => s.postId) } }).lean();
-  const byId = new Map(visible.map((p) => [String(p._id), p]));
-  const ordered = shown.map((s) => byId.get(String(s.postId))).filter(Boolean);
   return {
-    posts: await present(ordered, user._id),
-    nextCursor: saves.length > size ? encodeCursor(last.createdAt, last._id) : null,
+    posts: await present(shown.map((r) => r.post), user._id),
+    nextCursor: rows.length > size ? encodeCursor(last.createdAt, last._id) : null,
   };
 };
 

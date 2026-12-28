@@ -11,14 +11,17 @@ import {
   ANNOUNCEMENT_LIMITS,
   ANNOUNCEMENT_PRIMARY_ACTIONS,
   ANNOUNCEMENT_PRIORITIES,
+  ANNOUNCEMENT_SCHEDULE_MODES,
   ANNOUNCEMENT_SECONDARY_ACTIONS,
   ANNOUNCEMENT_STATUSES,
   ANNOUNCEMENT_TIMEZONES,
   ANNOUNCEMENT_TYPES,
   OFFER_SCREEN_TARGETS,
 } from '../models/announcement.model.js';
+import { localWindowEnvelope, minutesOf } from '../utils/announcement-rules.js';
 import { isCalendarDay } from '../utils/business-date.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { MAX_PAGE, PAGE_SIZE } from '../utils/pagination.js';
 
 const fail = (message) => {
   throw badRequest(ERROR_CODES.VALIDATION_ERROR, message);
@@ -38,8 +41,18 @@ const ENUM_FIELDS = {
   frequency: ANNOUNCEMENT_FREQUENCIES,
   priority: ANNOUNCEMENT_PRIORITIES,
   timezone: ANNOUNCEMENT_TIMEZONES,
+  scheduleMode: ANNOUNCEMENT_SCHEDULE_MODES,
 };
-const EDITABLE = [...TEXT_FIELDS, ...Object.keys(ENUM_FIELDS), 'primaryAction', 'secondaryAction', 'startsAt', 'endsAt', 'state'];
+const EDITABLE = [
+  ...TEXT_FIELDS,
+  ...Object.keys(ENUM_FIELDS),
+  'primaryAction',
+  'secondaryAction',
+  'startsAt',
+  'endsAt',
+  'localWindow',
+  'state',
+];
 const ACTION_KEYS = ['type', 'target', 'altTarget', 'targetId'];
 
 /** What a new draft starts from when the form leaves a field out. */
@@ -59,9 +72,41 @@ export const ANNOUNCEMENT_DEFAULTS = Object.freeze({
   startsAt: null,
   endsAt: null,
   timezone: 'Asia/Kolkata',
+  scheduleMode: 'absolute',
+  localWindow: null,
   priority: 'normal',
   state: 'draft',
 });
+
+const HH_MM = /^([01]\d|2[0-3]):[0-5]\d$/;
+const LOCAL_WINDOW_KEYS = ['startDay', 'endDay', 'startTime', 'endTime'];
+/** A local window may span at most this many days (a year and a day). */
+export const LOCAL_WINDOW_MAX_DAYS = 366;
+
+/**
+ * localWindow: null, or all four fields. Only same-day windows: endTime must
+ * be after startTime (an overnight window would need its own day arithmetic;
+ * split it into two announcements instead).
+ */
+const validateLocalWindow = (value) => {
+  if (value === null) return null;
+  if (!isPlainObject(value)) fail('localWindow must be an object or null');
+  const unknown = Object.keys(value).filter((k) => !LOCAL_WINDOW_KEYS.includes(k));
+  if (unknown.length) fail(`Unknown field(s) in localWindow: ${unknown.join(', ')}`);
+  for (const key of ['startDay', 'endDay']) {
+    if (!isCalendarDay(value[key])) fail(`localWindow.${key} must be a date (yyyy-mm-dd)`);
+  }
+  for (const key of ['startTime', 'endTime']) {
+    if (typeof value[key] !== 'string' || !HH_MM.test(value[key])) fail(`localWindow.${key} must be a time (HH:mm, 00:00-23:59)`);
+  }
+  if (value.endDay < value.startDay) fail('localWindow.endDay must be on or after startDay');
+  const days = Math.round((Date.parse(`${value.endDay}T00:00:00Z`) - Date.parse(`${value.startDay}T00:00:00Z`)) / 86_400_000) + 1;
+  if (days > LOCAL_WINDOW_MAX_DAYS) fail(`localWindow can span at most ${LOCAL_WINDOW_MAX_DAYS} days`);
+  if (minutesOf(value.endTime) <= minutesOf(value.startTime)) {
+    fail('localWindow.endTime must be after startTime (windows cannot cross midnight)');
+  }
+  return { startDay: value.startDay, endDay: value.endDay, startTime: value.startTime, endTime: value.endTime };
+};
 
 const ISO_INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d{1,3})?)?(Z|[+-]\d{2}:\d{2})$/;
 
@@ -127,6 +172,7 @@ export const parseAnnouncementBody = (body, { create = false } = {}) => {
   }
   if (body.startsAt !== undefined) out.startsAt = validateInstant(body.startsAt, 'startsAt');
   if (body.endsAt !== undefined) out.endsAt = validateInstant(body.endsAt, 'endsAt');
+  if (body.localWindow !== undefined) out.localWindow = validateLocalWindow(body.localWindow);
   if (body.state !== undefined) {
     if (!['draft', 'published'].includes(body.state)) fail('state must be draft or published');
     out.state = body.state;
@@ -214,9 +260,11 @@ const checkAction = (action, field, { audience, publishing }) => {
 /**
  * The whole announcement, after merging a body onto defaults or the stored
  * record. Always enforced: the action matrix, well-formed targets, endsAt
- * after startsAt, offer + critical. When published: every text, both dates
- * and every target; with [rejectEnded] also an end in the future. Returns the
- * normalized fields to save.
+ * after startsAt, offer + critical, a well-formed localWindow. When
+ * published: every text, both dates (or the localWindow) and every target;
+ * with [rejectEnded] also an end in the future (for localTime: the window
+ * must still be open somewhere in the world). Returns the normalized fields
+ * to save - for localTime with startsAt / endsAt derived from the window.
  */
 export const assertAnnouncement = (input, { now, rejectEnded = false } = {}) => {
   const a = { ...input };
@@ -240,6 +288,20 @@ export const assertAnnouncement = (input, { now, rejectEnded = false } = {}) => 
     a.secondaryAction = checkAction(a.secondaryAction, 'secondaryAction', { audience: a.audience, publishing });
   }
 
+  // localTime: the window is the schedule; startsAt / endsAt are derived from
+  // it (any supplied value is replaced). absolute: no window is kept.
+  if ((a.scheduleMode ?? 'absolute') === 'localTime') {
+    a.scheduleMode = 'localTime';
+    a.localWindow = a.localWindow ? validateLocalWindow(a.localWindow) : null;
+    const envelope = a.localWindow ? localWindowEnvelope(a.localWindow) : { startsAt: null, endsAt: null };
+    a.startsAt = envelope.startsAt;
+    a.endsAt = envelope.endsAt;
+    if (publishing && !a.localWindow) fail('localWindow is required to publish a local-time announcement');
+  } else {
+    a.scheduleMode = 'absolute';
+    a.localWindow = null;
+  }
+
   if (a.startsAt && a.endsAt && a.endsAt.getTime() <= a.startsAt.getTime()) fail('endsAt must be after startsAt');
 
   if (publishing) {
@@ -256,7 +318,7 @@ export const assertAnnouncement = (input, { now, rejectEnded = false } = {}) => 
 
 /** ?search&type&status&priority&audience&platform&date&page&pageSize */
 export const validateAnnouncementListQuery = (query = {}) => {
-  const out = { search: '', type: '', status: '', priority: '', audience: '', platform: '', date: '', page: 1, pageSize: 20 };
+  const out = { search: '', type: '', status: '', priority: '', audience: '', platform: '', date: '', page: 1, pageSize: PAGE_SIZE };
   if (query.search !== undefined) {
     if (typeof query.search !== 'string') fail('search must be a string');
     out.search = query.search.trim();
@@ -278,11 +340,12 @@ export const validateAnnouncementListQuery = (query = {}) => {
     if (!isCalendarDay(query.date)) fail('date must be a date (yyyy-mm-dd)');
     out.date = query.date;
   }
-  for (const [key, max] of [['page', 100_000], ['pageSize', 100]]) {
+  // Every page is 25: a malformed page/pageSize is a 400, a large one is clamped, never refused.
+  for (const key of ['page', 'pageSize']) {
     if (query[key] === undefined) continue;
     const n = Number(query[key]);
-    if (!Number.isInteger(n) || n < 1 || n > max) fail(`${key} must be a whole number from 1 to ${max}`);
-    out[key] = n;
+    if (!Number.isInteger(n) || n < 1) fail(`${key} must be a whole number from 1`);
+    if (key === 'page') out.page = Math.min(n, MAX_PAGE);
   }
   return out;
 };

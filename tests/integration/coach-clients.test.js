@@ -2,6 +2,7 @@ import test, { before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 
 import jwt from 'jsonwebtoken';
+import mongoose from 'mongoose';
 
 import Coach from '../../src/models/coach.model.js';
 import EnrolledClient from '../../src/models/enrolled-client.model.js';
@@ -148,6 +149,7 @@ test('active, pending and ended are reported per enrollment and counted', async 
     uniqueClients: 3,
     active: 1,
     pending: 1,
+    queued: 0,
     ended: 1,
   });
 });
@@ -230,20 +232,22 @@ test('with no active cycle, the newest enrollment is the current one', async () 
 });
 
 test('pages and totals count unique members, not enrollments', async () => {
-  // 3 members, 6 enrollments.
-  for (let i = 0; i < 3; i += 1) {
+  // 26 members, 52 enrollments: two pages of 25 members (the fixed page size).
+  for (let i = 0; i < 26; i += 1) {
     const member = await seedUser();
-    for (let j = 0; j <= i; j += 1) await enroll(coachA, j === i ? 'active' : 'ended', { member });
+    await enroll(coachA, 'ended', { member });
+    await enroll(coachA, 'active', { member });
   }
 
-  const first = await clients(coachAToken, '?page=1&pageSize=2');
-  const second = await clients(coachAToken, '?page=2&pageSize=2');
+  const first = await clients(coachAToken, '?page=1');
+  const second = await clients(coachAToken, '?page=2');
 
-  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 2, total: 3, totalPages: 2 });
-  assert.equal(first.body.data.clients.length, 2);
+  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 26, totalPages: 2, hasMore: true });
+  assert.equal(first.body.data.clients.length, 25);
   assert.equal(second.body.data.clients.length, 1);
+  assert.equal(second.body.data.pagination.hasMore, false);
   const users = [...first.body.data.clients, ...second.body.data.clients].map((c) => c.client.userId);
-  assert.equal(new Set(users).size, 3, 'every member once across pages');
+  assert.equal(new Set(users).size, 26, 'every member once across pages');
 });
 
 test('search matches the member once, however many enrollments they have', async () => {
@@ -327,21 +331,24 @@ test('a coachId in the query is ignored — the token decides', async () => {
 // ---- Pagination ------------------------------------------------------------
 
 test('the roster is paged, newest first, with no member repeated or skipped', async () => {
-  for (let i = 0; i < 5; i += 1) await enroll(coachA, 'active');
+  for (let i = 0; i < 55; i += 1) await enroll(coachA, 'active');
 
+  // An old client asking for 2 a page still gets the standard 25.
   const first = await clients(coachAToken, '?page=1&pageSize=2');
-  const second = await clients(coachAToken, '?page=2&pageSize=2');
-  const third = await clients(coachAToken, '?page=3&pageSize=2');
+  const second = await clients(coachAToken, '?page=2');
+  const third = await clients(coachAToken, '?page=3');
 
-  assert.equal(first.body.data.clients.length, 2);
-  assert.equal(second.body.data.clients.length, 2);
-  assert.equal(third.body.data.clients.length, 1, 'the last page is short');
+  assert.equal(first.body.data.clients.length, 25);
+  assert.equal(second.body.data.clients.length, 25);
+  assert.equal(third.body.data.clients.length, 5, 'the last page is short');
 
   assert.deepEqual(first.body.data.pagination, {
     page: 1,
-    pageSize: 2,
-    total: 5,
+    pageSize: 25,
+    limit: 25,
+    total: 55,
     totalPages: 3,
+    hasMore: true,
   });
 
   // Every cycle appears exactly once across the pages.
@@ -350,7 +357,7 @@ test('the roster is paged, newest first, with no member repeated or skipped', as
     ...second.body.data.clients,
     ...third.body.data.clients,
   ].map((c) => c.enrollmentId);
-  assert.equal(new Set(ids).size, 5);
+  assert.equal(new Set(ids).size, 55);
 
   // And the order holds across the page boundary.
   const dates = [
@@ -366,7 +373,8 @@ test('the counts describe the whole roster, not the page', async () => {
   await enroll(coachA, 'pending');
   await enroll(coachA, 'ended');
 
-  const res = await clients(coachAToken, '?page=1&pageSize=1');
+  // Filtered to one row: the summary still describes every cycle.
+  const res = await clients(coachAToken, '?page=1&status=active');
 
   assert.equal(res.body.data.clients.length, 1);
   assert.equal(res.body.data.summary.total, 3, 'the roster, not the page');
@@ -392,13 +400,14 @@ test('a nonsense page is refused rather than guessed', async () => {
   }
 });
 
-test('pageSize is capped, so one request cannot ask for everything', async () => {
-  await enroll(coachA, 'active');
+test('pageSize is clamped to 25, so one request cannot ask for everything', async () => {
+  for (let i = 0; i < 30; i += 1) await enroll(coachA, 'active');
 
   const res = await clients(coachAToken, '?pageSize=100000');
 
-  assert.equal(res.status, 200);
-  assert.equal(res.body.data.pagination.pageSize, 100, 'the cap');
+  assert.equal(res.status, 200, 'clamped, not refused');
+  assert.equal(res.body.data.pagination.pageSize, 25, 'the standard size');
+  assert.equal(res.body.data.clients.length, 25);
 });
 
 // ---- Enrollment history: GET /api/coach/clients/:userId/enrollments ------------
@@ -553,4 +562,98 @@ test('newer purchases (unstarted, or dated ahead without a Start) never replace 
     [String(future.enrollment._id)]: false,
     [String(bought.enrollment._id)]: false,
   });
+});
+
+// --- Sort: Recent - enrollment day (IST) first, then createdAt, then userId ----------------
+
+/** yyyy-mm-dd hh:mm on the India clock, as a Date. */
+const ist = (s) => new Date(`${s.replace(' ', 'T')}:00+05:30`);
+/** How an admin enrollment stores enrollDate: the chosen day at midnight IST. */
+const adminDay = (day) => ist(`${day} 00:00`);
+
+/**
+ * One raw enrollment of [coach] with an explicit createdAt (timestamps can't be
+ * set through the model), shaped like the three purchase paths.
+ */
+const place = async (coach, { kind, enrollDate, createdAt, member }) => {
+  txn += 1;
+  const client = member ?? (await seedUser());
+  const { insertedId } = await EnrolledClient.collection.insertOne({
+    userId: client._id,
+    planId: plan._id,
+    coachId: coach._id,
+    enrollDate,
+    isDeleted: false,
+    hasStarted: false,
+    startDate: null,
+    endDate: null,
+    ...(kind === 'admin' ? { source: 'admin_manual' } : {}),
+    ...(kind === 'group' ? { groupPurchaseId: new mongoose.Types.ObjectId() } : {}),
+    payment: { transactionId: kind === 'admin' ? undefined : `pay_recent_${txn}`, amount: 4999, currency: 'INR', status: 'Success' },
+    createdAt,
+    updatedAt: createdAt,
+  });
+  return { client, id: String(insertedId) };
+};
+const order = async (qs = '') => (await clients(coachAToken, qs)).body.data.clients.map((c) => c.enrollmentId);
+
+test('Recent: a client an admin adds later the same day lists above that day\'s earlier app purchase', async () => {
+  const app = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 16:30'), createdAt: ist('2026-12-26 16:30') });
+  const admin = await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-26'), createdAt: ist('2026-12-26 19:59') });
+  assert.deepEqual(await order(), [admin.id, app.id]);
+});
+
+test('Recent: app purchases on one day are newest first; the day before stays below', async () => {
+  const morning = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 09:00'), createdAt: ist('2026-12-26 09:00') });
+  const afternoon = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 15:00'), createdAt: ist('2026-12-26 15:00') });
+  const lateYesterday = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-25 23:59'), createdAt: ist('2026-12-25 23:59') });
+  // 00:10 IST on the 26th is still the 25th in UTC: the IST day decides.
+  const justAfterMidnight = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 00:10'), createdAt: ist('2026-12-26 00:10') });
+  assert.deepEqual(await order(), [afternoon.id, morning.id, justAfterMidnight.id, lateYesterday.id]);
+});
+
+test('Recent: group purchases follow the same same-day order, mixed with app and admin', async () => {
+  const group1 = await place(coachA, { kind: 'group', enrollDate: ist('2026-12-26 10:00'), createdAt: ist('2026-12-26 10:00') });
+  const app = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 12:00'), createdAt: ist('2026-12-26 12:00') });
+  const group2 = await place(coachA, { kind: 'group', enrollDate: ist('2026-12-26 14:00'), createdAt: ist('2026-12-26 14:00') });
+  const admin = await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-26'), createdAt: ist('2026-12-26 11:00') });
+  assert.deepEqual(await order(), [group2.id, app.id, admin.id, group1.id]);
+});
+
+test('Recent: a backdated admin enrollment keeps the day the admin entered, not when it was created', async () => {
+  const today = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 09:00'), createdAt: ist('2026-12-26 09:00') });
+  const yesterday = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-25 09:00'), createdAt: ist('2026-12-25 09:00') });
+  // Entered today (createdAt newest of all) for 20 Dec.
+  const backdated = await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-20'), createdAt: ist('2026-12-26 21:00') });
+  assert.deepEqual(await order(), [today.id, yesterday.id, backdated.id]);
+});
+
+test('Recent: same day and same createdAt are ordered by userId, the same on every read', async () => {
+  const at = ist('2026-12-26 18:00');
+  const rows = [];
+  for (let i = 0; i < 3; i += 1) rows.push(await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-26'), createdAt: at }));
+  const expected = [...rows].sort((a, b) => String(a.client._id).localeCompare(String(b.client._id))).map((r) => r.id);
+  assert.deepEqual(await order(), expected);
+  assert.deepEqual(await order(), expected, 'deterministic');
+});
+
+test('Recent: pages keep the order across boundaries, and a member with two enrollments is one row on the newest', async () => {
+  const returning = await seedUser({ name: 'Returning' });
+  const old = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-01 09:00'), createdAt: ist('2026-12-01 09:00'), member: returning });
+  const renewed = await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-26'), createdAt: ist('2026-12-26 20:00'), member: returning });
+  const a = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-26 10:00'), createdAt: ist('2026-12-26 10:00') });
+  const b = await place(coachA, { kind: 'group', enrollDate: ist('2026-12-26 12:00'), createdAt: ist('2026-12-26 12:00') });
+  const c = await place(coachA, { kind: 'admin', enrollDate: adminDay('2026-12-24'), createdAt: ist('2026-12-26 22:00') });
+  const d = await place(coachA, { kind: 'app', enrollDate: ist('2026-12-25 08:00'), createdAt: ist('2026-12-25 08:00') });
+  const expected = [renewed.id, b.id, a.id, d.id, c.id];
+
+  assert.deepEqual(await order(), expected);
+  const paged = [...(await order('?page=1&pageSize=2')), ...(await order('?page=2&pageSize=2')), ...(await order('?page=3&pageSize=2'))];
+  assert.deepEqual(paged, expected, 'no member repeated or skipped across pages');
+  const res = await clients(coachAToken, '?page=1&pageSize=2');
+  assert.equal(res.body.data.pagination.total, 5, 'members, not enrollments');
+  assert.ok(!paged.includes(old.id), 'the older cycle is not a second row');
+  const row = res.body.data.clients[0];
+  assert.equal(row.enrollmentCount, 2, 'both cycles counted on the one row');
+  assert.equal('recentDay' in row, false, 'the sort key is not leaked');
 });

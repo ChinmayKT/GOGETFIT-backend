@@ -3,9 +3,7 @@ import mongoose from 'mongoose';
 import GogetfitPlan, { PLAN_CURRENCY, PLAN_LEVELS } from '../models/gogetfit-plan.model.js';
 import { assertChallengeReward } from '../validators/gogetfit-plan.validator.js';
 import { traced } from '../logging/index.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -85,9 +83,8 @@ export const buildPlanFilter = ({ search, planType, coachLevel, status } = {}) =
 
 /** One page of plans. Always paginated and capped. Default order matches the old list (oldest first). */
 export const listPlans = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  // Always 25 a page: a larger requested size is clamped, never honoured.
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.createdAt;
   const sortDir = params.sortDir === 'desc' ? -1 : 1;
@@ -96,7 +93,7 @@ export const listPlans = async (params = {}) => {
   const [docs, total] = await Promise.all([
     GogetfitPlan.find(filter)
       .sort({ [sortField]: sortDir, _id: sortDir })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     GogetfitPlan.countDocuments(filter),
@@ -104,10 +101,7 @@ export const listPlans = async (params = {}) => {
 
   return {
     rows: docs.map(toPlanRow),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 
@@ -144,15 +138,14 @@ export const toMemberPlan = (doc) => ({
  * Oldest first, like the admin list.
  */
 export const listActivePlansForLevel = async (coachLevel, params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  // Always 25 a page: a larger requested size is clamped, never honoured.
+  const { page, pageSize, skip } = pageParams(params);
 
   const filter = { status: 'active', coachLevel };
   const [docs, total] = await Promise.all([
     GogetfitPlan.find(filter)
       .sort({ createdAt: 1, _id: 1 })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     GogetfitPlan.countDocuments(filter),
@@ -160,10 +153,7 @@ export const listActivePlansForLevel = async (coachLevel, params = {}) => {
 
   return {
     rows: docs.map(toMemberPlan),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 

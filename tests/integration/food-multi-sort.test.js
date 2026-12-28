@@ -103,10 +103,10 @@ test('E: all rule values equal - the list sort, then _id, decide, and pages neve
   // Identical foods (same name too): _id keeps one fixed order across pages.
   await Food.deleteMany({});
   const ids = [];
-  for (let i = 0; i < 6; i += 1) ids.push(String((await seed('Twin', same))._id));
+  for (let i = 0; i < 60; i += 1) ids.push(String((await seed('Twin', same))._id));
   const seen = [];
   for (const page of [1, 2, 3]) {
-    const res = await list(`?sortKey=name&sort=fat:asc&pageSize=2&page=${page}`);
+    const res = await list(`?sortKey=name&sort=fat:asc&page=${page}`);
     seen.push(...res.body.data.foods.map((f) => f.id));
   }
   assert.deepEqual(seen, [...ids].sort());
@@ -149,15 +149,15 @@ test('search, food type, unit and status filter before the sort, and the total c
 });
 
 test('sorted across the whole result before paging, in the existing response shape', async () => {
-  for (let i = 0; i < 25; i += 1) await seed(`F${i}`, { calories: (i * 7) % 25, protein: i % 3, fat: 1, carbs: 1 });
+  for (let i = 0; i < 60; i += 1) await seed(`F${i}`, { calories: (i * 7) % 25, protein: i % 3, fat: 1, carbs: 1 });
 
   const all = [];
   for (const page of [1, 2, 3]) {
     const res = await list(`?sort=calories:desc,protein:asc&page=${page}&pageSize=10`);
-    assert.deepEqual(res.body.data.pagination, { page, pageSize: 10, total: 25, totalPages: 3 });
+    assert.deepEqual(res.body.data.pagination, { page, pageSize: 25, limit: 25, total: 60, totalPages: 3, hasMore: page < 3 });
     all.push(...res.body.data.foods);
   }
-  assert.equal(new Set(all.map((f) => f.id)).size, 25, 'no food on two pages');
+  assert.equal(new Set(all.map((f) => f.id)).size, 60, 'no food on two pages');
   const sorted = [...all].sort((a, b) => b.calories - a.calories || a.protein - b.protein);
   assert.deepEqual(all.map((f) => [f.calories, f.protein]), sorted.map((f) => [f.calories, f.protein]));
   // Rows are the list's own allow-listed rows - no sort helper fields leak out.

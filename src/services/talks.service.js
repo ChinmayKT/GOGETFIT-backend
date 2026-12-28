@@ -6,6 +6,7 @@ import User from '../models/user.model.js';
 import { MAX_FEATURED_TALKS, TalkAuditLog, TalkEngagement, TalkEvent, TalkVideo } from '../models/talks.models.js';
 import { businessDayOf } from '../utils/business-date.js';
 import { now } from '../utils/clock.js';
+import { pageMeta } from '../utils/pagination.js';
 import { AppError, ERROR_CODES, conflict, notFound } from '../utils/errors.js';
 import { assertValidImage } from '../utils/image.js';
 import { canonicalYouTubeUrl, fetchYouTubeOEmbed, parseYouTubeVideoId } from '../utils/youtube.js';
@@ -173,7 +174,7 @@ export const listAdminTalks = async ({ status, search, sortKey, sortDir, page, p
   const names = await adminNames(docs);
   return {
     talks: docs.map((d) => toAdminTalk(d, names)),
-    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    pagination: pageMeta(page, pageSize, total),
   };
 };
 
@@ -423,7 +424,7 @@ export const listMemberTalks = async (user, { page, pageSize }) => {
   const mine = await engagementsFor(user._id, docs.map((d) => d._id));
   return {
     talks: docs.map((d) => toMemberTalk(d, mine.get(String(d._id)))),
-    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    pagination: pageMeta(page, pageSize, total),
   };
 };
 
@@ -447,19 +448,40 @@ export const getMemberTalk = async (user, id) => {
   return toMemberTalk(talk, mine);
 };
 
-/** GET /talks/saved - the caller's saved talks still on the app, most recently saved first. */
+/**
+ * GET /talks/saved - the caller's saved talks still on the app, most recently
+ * saved first. Paged in the database: the user's saves are joined to the
+ * visible talks, then one page is cut, so a hidden talk never leaves a gap.
+ *
+ * ponytail: the total counts every visible saved talk of this one user per
+ * request; fine for a personal list, switch to a (savedAt, _id) cursor if
+ * saved lists ever grow into the thousands.
+ */
 export const listSavedTalks = async (user, { page, pageSize }) => {
-  const saved = await TalkEngagement.find({ userId: user._id, saved: true }, { talksVideoId: 1, savedAt: 1 })
-    .sort({ savedAt: -1, _id: -1 })
-    .lean();
-  const visible = await TalkVideo.find({ _id: { $in: saved.map((s) => s.talksVideoId) }, ...memberVisible }).lean();
-  const byId = new Map(visible.map((t) => [String(t._id), t]));
-  const ordered = saved.map((s) => byId.get(String(s.talksVideoId))).filter(Boolean);
-  const pageItems = ordered.slice((page - 1) * pageSize, page * pageSize);
-  const mine = await engagementsFor(user._id, pageItems.map((t) => t._id));
+  const [result] = await TalkEngagement.aggregate([
+    { $match: { userId: user._id, saved: true } },
+    { $sort: { savedAt: -1, _id: -1 } },
+    {
+      $lookup: {
+        from: TalkVideo.collection.name,
+        let: { talkId: '$talksVideoId' },
+        pipeline: [{ $match: { $expr: { $eq: ['$_id', '$$talkId'] } } }, { $match: memberVisible }],
+        as: 'talk',
+      },
+    },
+    { $unwind: '$talk' },
+    {
+      $facet: {
+        items: [{ $skip: (page - 1) * pageSize }, { $limit: pageSize }],
+        total: [{ $count: 'n' }],
+      },
+    },
+  ]);
+  const total = result.total[0]?.n ?? 0;
   return {
-    talks: pageItems.map((t) => toMemberTalk(t, mine.get(String(t._id)))),
-    pagination: { page, pageSize, total: ordered.length, totalPages: Math.max(1, Math.ceil(ordered.length / pageSize)) },
+    // The joined row is the caller's own engagement with that talk.
+    talks: result.items.map(({ talk, ...engagement }) => toMemberTalk(talk, engagement)),
+    pagination: pageMeta(page, pageSize, total),
   };
 };
 

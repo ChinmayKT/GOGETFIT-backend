@@ -22,6 +22,9 @@ import { validateCoachTargets, validateCreateDietPlan } from '../validators/diet
  * id from the request body is trusted.
  */
 
+/** A non-empty query string value, else undefined. */
+const q = (req, k) => (typeof req.query[k] === 'string' && req.query[k] !== '' ? req.query[k] : undefined);
+
 const handle = (fn) => async (req, res, next) => {
   try {
     await fn(req, res);
@@ -43,22 +46,22 @@ export const getUserDietPlansForAdmin = handle(async (req, res) => {
  */
 export const getMyDietPlan = handle(async (req, res) => {
   const date = typeof req.query.date === 'string' && req.query.date !== '' ? req.query.date : undefined;
-  const result = await getDietPlanForDay(req.user._id, { date });
+  const result = await getDietPlanForDay(req.user._id, { date, timezone: req.timezone });
   res.status(200).json({ success: true, data: result });
 });
 
 /**
- * GET /api/users/me/diet-plans/history - the signed-in member's previous plans,
- * one per logical plan, newest first. No meals or foods: open one with
+ * GET /api/users/me/diet-plans/history?page= - the signed-in member's previous
+ * plans, one per logical plan, newest first, 25 a page. No meals or foods: open one with
  * GET /api/users/me/diet-plan?date=<openDate>.
  */
 export const getMyDietPlanHistory = handle(async (req, res) => {
-  const result = await getDietPlanHistoryForUser(req.user._id);
+  const result = await getDietPlanHistoryForUser(req.user._id, { timezone: req.timezone, page: q(req, 'page'), pageSize: q(req, 'pageSize') });
   res.status(200).json({ success: true, data: result });
 });
 
 /**
- * GET /api/coach/enrollments/:enrollmentId/diet-plans - the diet plans of the
+ * GET /api/coach/enrollments/:enrollmentId/diet-plans?page= (25 a page) - the diet plans of the
  * client in one of the coach's own coaching cycles: the client's History items
  * plus current and upcoming plans. No meals: open one with the day endpoint.
  */
@@ -86,7 +89,7 @@ export const getCoachDietPlanLibraryItem = handle(async (req, res) => {
 });
 
 export const getCoachClientDietPlans = handle(async (req, res) => {
-  const result = await getDietPlanHistoryForCoach(req.user._id, req.params.enrollmentId);
+  const result = await getDietPlanHistoryForCoach(req.user._id, req.params.enrollmentId, { page: q(req, 'page'), pageSize: q(req, 'pageSize') });
   res.status(200).json({ success: true, data: result });
 });
 

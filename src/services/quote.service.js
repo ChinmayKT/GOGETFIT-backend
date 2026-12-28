@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import Quote from '../models/quote.model.js';
 import { ERROR_CODES, conflict } from '../utils/errors.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 import { escapeRegex } from './enrolled-client.service.js';
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
@@ -19,11 +20,13 @@ export const toAdminQuote = (doc) => ({
 });
 
 /**
- * Every quote matching [search] - text (case-insensitive, escaped), the
- * legacy quote id, or the Mongo id - legacy ones first in quote_id order,
- * then the ones added since, oldest first.
+ * One page (PAGE_SIZE) of the quotes matching [search] - text
+ * (case-insensitive, escaped), the legacy quote id, or the Mongo id - legacy
+ * ones first in quote_id order, then the ones added since, oldest first.
+ * Search runs over every quote before the page is cut; _id breaks ties, and
+ * only the page's 25 rows look up their admin.
  */
-export const findQuotes = async ({ search = '' } = {}) => {
+export const findQuotes = async ({ search = '', page: rawPage = 1 } = {}) => {
   const term = String(search).trim();
   const or = [];
   if (term) {
@@ -31,14 +34,22 @@ export const findQuotes = async ({ search = '' } = {}) => {
     if (/^\d+$/.test(term)) or.push({ 'legacy.quoteId': Number(term) });
     if (mongoose.isValidObjectId(term)) or.push({ _id: new mongoose.Types.ObjectId(term) });
   }
-  return Quote.aggregate([
-    { $match: or.length ? { $or: or } : {} },
-    { $addFields: { _new: { $cond: [{ $ifNull: ['$legacy.quoteId', false] }, 0, 1] } } },
-    { $sort: { _new: 1, 'legacy.quoteId': 1, createdAt: 1, _id: 1 } },
-    { $project: { _new: 0 } },
-    { $lookup: { from: 'users', localField: 'updatedBy', foreignField: '_id', as: 'updatedBy', pipeline: [{ $project: { 'profile.name': 1 } }] } },
-    { $set: { updatedBy: { $first: '$updatedBy' } } },
+  const match = or.length ? { $or: or } : {};
+  const { page, pageSize, skip } = pageParams({ page: rawPage });
+  const [rows, total] = await Promise.all([
+    Quote.aggregate([
+      { $match: match },
+      { $addFields: { _new: { $cond: [{ $ifNull: ['$legacy.quoteId', false] }, 0, 1] } } },
+      { $sort: { _new: 1, 'legacy.quoteId': 1, createdAt: 1, _id: 1 } },
+      { $skip: skip },
+      { $limit: pageSize },
+      { $project: { _new: 0 } },
+      { $lookup: { from: 'users', localField: 'updatedBy', foreignField: '_id', as: 'updatedBy', pipeline: [{ $project: { 'profile.name': 1 } }] } },
+      { $set: { updatedBy: { $first: '$updatedBy' } } },
+    ]),
+    Quote.countDocuments(match),
   ]);
+  return { rows, total, pagination: pageMeta(page, pageSize, total) };
 };
 
 const withAdmin = (query) => query.populate('updatedBy', 'profile.name').lean();
@@ -80,6 +91,13 @@ export const deleteQuote = async (id) => {
   return (await Quote.deleteOne({ _id: id })).deletedCount === 1;
 };
 
-/** Every quote for the app, in the admin order. */
+/**
+ * The app's quote: one at random, drawn by Mongo ($sample), so the app never
+ * downloads the whole collection to show one. Kept as a one-item list -
+ * { quotes: [{ id, text }] } - so app builds that pick at random from the
+ * list still work. Empty when there are none.
+ */
 export const listPublicQuotes = async () =>
-  (await Quote.find({}, { text: 1 }).sort({ 'legacy.quoteId': 1, createdAt: 1, _id: 1 }).lean()).map(toPublicQuote);
+  (await Quote.aggregate([{ $match: { text: { $type: 'string', $ne: '' } } }, { $sample: { size: 1 } }, { $project: { text: 1 } }])).map(
+    toPublicQuote,
+  );

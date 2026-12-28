@@ -9,7 +9,9 @@
  */
 
 const ALLOWED_METHODS = 'GET,POST,PUT,PATCH,DELETE,OPTIONS';
-const ALLOWED_HEADERS = 'Authorization,Content-Type,Accept';
+const ALLOWED_HEADERS = 'Authorization,Content-Type,Accept,X-Timezone';
+/** Read by clients: the member's governing timezone and today (set by requireAuth). */
+const EXPOSED_HEADERS = 'X-User-Timezone,X-User-Today';
 const PREFLIGHT_MAX_AGE_SECONDS = '600';
 
 /** The Vite dev server (`npm run dev`) and preview server (`npm run preview`). */
@@ -68,6 +70,7 @@ export const createCorsMiddleware = (allowedOrigins) => {
 
     res.setHeader('Access-Control-Allow-Origin', origin);
     res.setHeader('Access-Control-Allow-Credentials', 'true');
+    res.setHeader('Access-Control-Expose-Headers', EXPOSED_HEADERS);
 
     const isPreflight = req.method === 'OPTIONS' && req.headers['access-control-request-method'];
     if (!isPreflight) return next();

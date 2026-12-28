@@ -1,6 +1,7 @@
 import mongoose from 'mongoose';
 
 import Food from '../models/food.model.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * The Food master: reads and writes for the admin Food Database screens.
@@ -12,9 +13,6 @@ import Food from '../models/food.model.js';
  * The only difference is the `legacy` block, which this service exposes as
  * read-only metadata and never writes, never edits and never removes.
  */
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -78,10 +76,13 @@ export const toFoodDetail = (doc) => ({
     : null,
 });
 
-export const buildFoodFilter = ({ search, foodType, unit, status } = {}) => {
+export const buildFoodFilter = ({ search, foodType, unit, status, ids } = {}) => {
   // Archived foods stay out of the default list; diet plans and logs still
   // resolve them by id, which is why they are never deleted.
   const filter = { status: status ?? 'active' };
+  // A known set of foods (the app's My Favourites): still searched, filtered,
+  // sorted and paged here like any other list.
+  if (ids) filter._id = { $in: ids.map((id) => new mongoose.Types.ObjectId(id)) };
   if (foodType) filter.foodType = foodType;
   if (unit) filter.servingUnit = unit;
 
@@ -105,8 +106,8 @@ export const SEARCHABLE_FOOD_FIELDS = ['name', 'brand', 'notes'];
 /**
  * A search's words: lower-cased, split on anything that is not a letter (with
  * its combining marks - Devanagari vowel signs) or a digit, so "Paneer (Low-Fat)" and "  paneer   low fat " are the same three
- * words. Punctuation alone is no search. The app's Favourites uses the same
- * rule (food_search.dart).
+ * words. Punctuation alone is no search. The app's test fake mirrors it
+ * (test/features/food/food_search.dart).
  * ponytail: capped at 8 words - each is a regex over three fields, unindexed;
  * fine for a ~1k-food catalogue, a text index if it grows by orders.
  */
@@ -142,18 +143,17 @@ const nutritionSortPipeline = (filter, rules, { sortField, sortDir, skip, limit 
   return [{ $match: filter }, { $addFields: missing }, { $sort: sort }, { $skip: skip }, { $limit: limit }];
 };
 
-/** One page of foods. Always paginated and capped. Default order is newest first. */
+/** One page of foods: always 25 (pageParams), whatever size was asked. Default order is newest first. */
 export const listFoods = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
-  // No sort asked: newest first, so a food just added is at the top.
-  const sortField = SORTABLE[params.sortKey] ?? SORTABLE.createdAt;
-  const sortDir = params.sortDir ? (params.sortDir === 'desc' ? -1 : 1) : params.sortKey ? 1 : -1;
+  // No sort asked: newest first, so a food just added is at the top - except
+  // an ids list (the app's My Favourites), which has always read A to Z.
+  const byName = !params.sortKey && Boolean(params.ids);
+  const sortField = SORTABLE[params.sortKey] ?? (byName ? SORTABLE.name : SORTABLE.createdAt);
+  const sortDir = params.sortDir ? (params.sortDir === 'desc' ? -1 : 1) : params.sortKey || byName ? 1 : -1;
 
   const filter = buildFoodFilter(params);
-  const skip = (page - 1) * pageSize;
   const rules = params.sortRules ?? [];
   const [docs, total] = await Promise.all([
     rules.length > 0
@@ -168,13 +168,7 @@ export const listFoods = async (params = {}) => {
     Food.countDocuments(filter),
   ]);
 
-  return {
-    rows: docs.map(toFoodRow),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
+  return { rows: docs.map(toFoodRow), ...pageMeta(page, pageSize, total) };
 };
 
 export const getFoodById = async (id) => {

@@ -335,9 +335,11 @@ test('admin list: status filter, search, sorting, pages', async () => {
   assert.equal((await api('GET', '/api/admin/talks?status=draft')).body.data.talks.length, 1);
   assert.equal((await api('GET', '/api/admin/talks?search=nandini')).body.data.talks[0].youtubeVideoId, ID.a);
   assert.equal((await api('GET', `/api/admin/talks?search=${ID.c}`)).body.data.talks[0].youtubeVideoId, ID.c);
+  // Any requested pageSize is served as the standard 25, so all three are on page 1.
   const paged = (await api('GET', '/api/admin/talks?pageSize=2&page=2&sortKey=displayOrder&sortDir=asc')).body.data;
-  assert.deepEqual(paged.talks.map((t) => t.youtubeVideoId), [ID.c]);
+  assert.deepEqual(paged.talks, []);
   assert.equal(paged.pagination.total, 3);
+  assert.equal(paged.pagination.pageSize, 25);
   assert.equal((await api('GET', '/api/admin/talks?status=processing')).status, 400);
 });
 
@@ -363,8 +365,12 @@ test('members see published talks only, in display order, with no admin data, no
   ]);
   assert.equal(t.youtubeUrl, `https://www.youtube.com/watch?v=${ID.a}`);
 
+  // pageSize=1 is served as the standard 25: both talks on page 1, page 2 empty.
+  const p1 = (await api('GET', '/api/talks?pageSize=1&page=1', undefined, memberToken)).body.data;
+  assert.deepEqual(p1.talks.map((x) => x.youtubeVideoId), [ID.b, ID.a]);
+  assert.equal(p1.pagination.hasMore, false);
   const p2 = (await api('GET', '/api/talks?pageSize=1&page=2', undefined, memberToken)).body.data;
-  assert.deepEqual(p2.talks.map((x) => x.youtubeVideoId), [ID.a]);
+  assert.deepEqual(p2.talks, []);
 
   const featured = (await api('GET', '/api/talks/featured', undefined, memberToken)).body.data.talks;
   assert.deepEqual(featured.map((x) => x.id), [a.id]);
@@ -491,4 +497,112 @@ test('seeding is idempotent: the same four videos twice make four talks, edits u
   assert.ok(again.every((t) => t.status === 'published' && t.metadataStatus === 'complete'));
   const listed = (await api('GET', '/api/talks', undefined, memberToken)).body.data.talks;
   assert.deepEqual(listed.map((t) => t.youtubeVideoId), [ID.a, ID.b, ID.c, ID.d]);
+});
+
+// --- the 25-per-page standard -----------------------------------------------------
+
+/** [n] talks inserted directly (no oEmbed); every 5th a draft, ids 11 chars. */
+const insertTalks = (n, { prefix = 'T', overrides = () => ({}) } = {}) =>
+  TalkVideo.insertMany(
+    Array.from({ length: n }, (_, i) => {
+      const id = `${prefix}${String(i).padStart(10, '0')}`;
+      return {
+        youtubeVideoId: id,
+        youtubeUrl: `https://www.youtube.com/watch?v=${id}`,
+        title: `Talk ${i}`,
+        status: 'published',
+        listedAt: new Date(Date.UTC(2026, 0, 1) + Math.floor(i / 2) * 1000),
+        // Pairs share a display order and listing time, so _id breaks the tie.
+        displayOrder: Math.floor(i / 4),
+        ...overrides(i),
+      };
+    }),
+  );
+
+const walk = async (path, token) => {
+  const all = [];
+  let page = 1;
+  for (;;) {
+    const res = await api('GET', `${path}${path.includes('?') ? '&' : '?'}page=${page}`, undefined, token);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    const { talks, pagination } = res.body.data;
+    assert.ok(talks.length <= 25);
+    assert.equal(pagination.pageSize, 25);
+    if (pagination.hasMore) assert.equal(talks.length, 25);
+    all.push(...talks);
+    if (!pagination.hasMore) return { all, pages: page, total: pagination.total };
+    page += 1;
+    assert.ok(page < 200);
+  }
+};
+
+test('member Talks: 25 per page, a full walk returns every published talk once, in display order', async (t) => {
+  const docs = await insertTalks(130, { overrides: (i) => (i % 5 === 4 ? { status: 'draft' } : {}) });
+  const want = docs.filter((d) => d.status === 'published').map((d) => String(d._id));
+  const started = performance.now();
+  const { all, pages, total } = await walk('/api/talks', memberToken);
+  t.diagnostic(`talks walk: ${want.length} talks, ${pages} pages in ${(performance.now() - started).toFixed(0)} ms`);
+  assert.equal(total, 104);
+  assert.equal(pages, 5);
+  assert.equal(new Set(all.map((x) => x.id)).size, all.length, 'no duplicates');
+  assert.deepEqual(new Set(all.map((x) => x.id)), new Set(want), 'nothing missing, no draft');
+  const ordered = docs
+    .filter((d) => d.status === 'published')
+    .sort((x, y) => x.displayOrder - y.displayOrder || y.listedAt - x.listedAt || (String(y._id) > String(x._id) ? 1 : -1))
+    .map((d) => String(d._id));
+  assert.deepEqual(all.map((x) => x.id), ordered, 'display order, newest listing, then id');
+
+  const first = (await api('GET', '/api/talks', undefined, memberToken)).body.data;
+  assert.equal(first.talks.length, 25, 'default 25');
+  assert.equal((await api('GET', '/api/talks?pageSize=500', undefined, memberToken)).body.data.talks.length, 25, 'oversized clamped');
+  assert.equal((await api('GET', '/api/talks?pageSize=abc', undefined, memberToken)).status, 400, 'malformed still refused');
+  assert.equal((await api('GET', '/api/talks?page=0', undefined, memberToken)).status, 400);
+  assert.equal((await api('GET', '/api/talks?page=999999', undefined, memberToken)).body.data.pagination.page, 10000, 'deep page clamped');
+});
+
+test('admin Talks: 25 per page; search and status filter run before paging; members are refused', async () => {
+  await insertTalks(80, { overrides: (i) => (i === 77 ? { title: 'Needle in the haystack', displayOrder: 999 } : {}) });
+  const res = (await api('GET', '/api/admin/talks?sortKey=displayOrder&sortDir=asc&pageSize=100')).body.data;
+  assert.equal(res.talks.length, 25);
+  assert.equal(res.pagination.total, 80);
+  assert.equal(res.pagination.totalPages, 4);
+  assert.equal(res.pagination.hasMore, true);
+  const { all } = await walk('/api/admin/talks?sortKey=displayOrder&sortDir=asc', adminToken);
+  assert.equal(new Set(all.map((x) => x.id)).size, 80);
+  assert.equal(all.at(-1).title, 'Needle in the haystack', 'sorted last: page 4 of the unfiltered list');
+  const found = (await api('GET', '/api/admin/talks?search=needle&page=1')).body.data;
+  assert.deepEqual(found.talks.map((x) => x.title), ['Needle in the haystack']);
+  assert.equal(found.pagination.total, 1);
+  assert.equal((await api('GET', '/api/admin/talks?status=draft')).body.data.pagination.total, 0);
+  assert.equal((await api('GET', '/api/admin/talks', undefined, memberToken)).status, 403);
+});
+
+test('Saved Talks: paged in the database, 25 per page, hidden talks skipped without gaps, only the caller\'s', async (t) => {
+  const docs = await insertTalks(120);
+  const memberId = member._id;
+  const base = Date.UTC(2026, 5, 1);
+  await TalkEngagement.insertMany(
+    docs.map((d, i) => ({ talksVideoId: d._id, userId: memberId, saved: true, savedAt: new Date(base + i * 1000), hifi: i === 119 })),
+  );
+  // Five unpublished, an unsaved engagement, and another member's saves.
+  await TalkVideo.updateMany({ _id: { $in: docs.slice(100, 105).map((d) => d._id) } }, { $set: { status: 'unpublished' } });
+  const extra = await insertTalks(3, { prefix: 'U' });
+  const other = await User.findOne({ 'phone.normalized': '919000000102' }).lean();
+  await TalkEngagement.insertMany([
+    { talksVideoId: extra[0]._id, userId: memberId, saved: false, hifi: true },
+    ...extra.slice(1).map((d) => ({ talksVideoId: d._id, userId: other._id, saved: true, savedAt: new Date() })),
+  ]);
+
+  const started = performance.now();
+  const { all, pages, total } = await walk('/api/talks/saved', memberToken);
+  t.diagnostic(`saved talks walk: ${total} talks, ${pages} pages in ${(performance.now() - started).toFixed(0)} ms`);
+  assert.equal(total, 115);
+  assert.equal(pages, 5);
+  const visible = docs.filter((_, i) => i < 100 || i >= 105).map((d) => String(d._id)).reverse();
+  assert.deepEqual(all.map((x) => x.id), visible, 'most recently saved first, no gaps, no duplicates');
+  assert.ok(all.every((x) => x.saved));
+  assert.equal(all[0].hifi, true, 'the caller\'s own engagement is shown');
+  const first = (await api('GET', '/api/talks/saved?pageSize=50', undefined, memberToken)).body.data;
+  assert.equal(first.talks.length, 25, 'oversized clamped');
+  assert.equal((await api('GET', '/api/talks/saved', undefined, otherToken)).body.data.pagination.total, 2, 'only the caller\'s saves');
 });

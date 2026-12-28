@@ -7,15 +7,20 @@ import {
   audienceMatches,
   compareForApp,
   dayIn,
+  frequencyDayOf,
   isEligible,
-  isLiveAt,
+  isLiveFor,
+  isLocalTime,
+  memberWindowBounds,
   statusOf,
   statusQuery,
 } from '../utils/announcement-rules.js';
 import { startOfBusinessDay } from '../utils/business-date.js';
 import { now as clockNow } from '../utils/clock.js';
+import { DEFAULT_USER_TIMEZONE, userToday } from '../utils/user-timezone.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { assertValidImage } from '../utils/image.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 import {
   ANALYTICS_MAX_DAYS,
   ANNOUNCEMENT_DEFAULTS,
@@ -38,6 +43,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 const idOf = (value) => (value ? String(value) : null);
+const windowOut = (w) => (w ? { startDay: w.startDay, endDay: w.endDay, startTime: w.startTime, endTime: w.endTime } : null);
 
 const announcementNotFound = () => notFound(ERROR_CODES.ANNOUNCEMENT_NOT_FOUND, 'Announcement not found');
 
@@ -69,8 +75,12 @@ export const toAdminAnnouncement = (doc, now = clockNow()) => ({
   startsAt: iso(doc.startsAt),
   endsAt: iso(doc.endsAt),
   timezone: doc.timezone,
+  scheduleMode: doc.scheduleMode ?? 'absolute',
+  localWindow: doc.scheduleMode === 'localTime' ? windowOut(doc.localWindow) : null,
   priority: doc.priority,
   state: doc.state,
+  // For localTime this follows the worldwide envelope: "active" means the
+  // window is open somewhere in the world, "expired" that it closed everywhere.
   status: statusOf(doc, now),
   revision: doc.revision,
   publishedAt: iso(doc.publishedAt),
@@ -99,13 +109,22 @@ const scheduleCoversDay = (day) => {
   const dayStartUtc = Date.parse(`${day}T00:00:00.000Z`);
   return {
     // Coarse UTC bounds first (index-usable), the exact local-day test after.
+    // (The envelope of a localTime announcement covers its day range plus up
+    // to a day either side, so the coarse bounds hold for it too.)
     state: { $in: ['draft', 'published', 'paused'] },
     startsAt: { $ne: null, $lt: new Date(dayStartUtc + DAY_MS + TZ_SLACK_MS) },
     endsAt: { $ne: null, $gt: new Date(dayStartUtc - TZ_SLACK_MS) },
     $expr: {
-      $and: [
-        { $lte: [local('$startsAt'), day] },
-        { $gte: [local({ $subtract: ['$endsAt', 1] }), day] },
+      $cond: [
+        { $eq: ['$scheduleMode', 'localTime'] },
+        // A local-time announcement covers exactly its own day range.
+        { $and: [{ $lte: ['$localWindow.startDay', day] }, { $gte: ['$localWindow.endDay', day] }] },
+        {
+          $and: [
+            { $lte: [local('$startsAt'), day] },
+            { $gte: [local({ $subtract: ['$endsAt', 1] }), day] },
+          ],
+        },
       ],
     },
   };
@@ -136,18 +155,20 @@ const summaryCounts = async (now) => {
   return { total, ...Object.fromEntries(statuses.map((s, i) => [s, counts[i]])) };
 };
 
+/** One page (25) for the Admin Portal: filters over every announcement first, newest edit first, _id last. */
 export const listAdminAnnouncements = async (q) => {
+  const { page, pageSize } = pageParams(q);
   const now = clockNow();
   const match = listFilter(q, now);
   const [rows, total, summary] = await Promise.all([
-    Announcement.find(match).sort({ updatedAt: -1, _id: -1 }).skip((q.page - 1) * q.pageSize).limit(q.pageSize).lean(),
+    Announcement.find(match).sort({ updatedAt: -1, _id: -1 }).skip((page - 1) * pageSize).limit(pageSize).lean(),
     Announcement.countDocuments(match),
     summaryCounts(now),
   ]);
   return {
     // Per-row stats are the record's own counters: no per-page aggregation over the events.
     announcements: rows.map((r) => toAdminAnnouncement(r, now)),
-    pagination: { page: q.page, pageSize: q.pageSize, total, totalPages: Math.max(1, Math.ceil(total / q.pageSize)) },
+    pagination: pageMeta(page, pageSize, total),
     summary,
   };
 };
@@ -168,6 +189,7 @@ const actionIn = (a) => ({ type: a.type, target: a.target ?? '', altTarget: a.al
 const editableOf = (doc) => {
   const out = {};
   for (const f of EDITABLE_FIELDS) out[f] = doc[f] ?? ANNOUNCEMENT_DEFAULTS[f];
+  out.localWindow = windowOut(out.localWindow);
   out.primaryAction = actionIn(out.primaryAction);
   out.secondaryAction = actionIn(out.secondaryAction);
   return out;
@@ -217,7 +239,11 @@ export const updateAnnouncement = async (id, patch, adminId) => {
   const before = editableOf(current);
   const merged = { ...before, ...patch };
   const becomesPublished = merged.state === 'published' && current.state !== 'published';
-  const datesChanged = !sameTime(before.startsAt, merged.startsAt) || !sameTime(before.endsAt, merged.endsAt);
+  const datesChanged =
+    !sameTime(before.startsAt, merged.startsAt) ||
+    !sameTime(before.endsAt, merged.endsAt) ||
+    before.scheduleMode !== merged.scheduleMode ||
+    JSON.stringify(windowOut(before.localWindow)) !== JSON.stringify(windowOut(merged.localWindow));
   const a = assertAnnouncement(merged, { now, rejectEnded: merged.state === 'published' && (becomesPublished || datesChanged) });
   if (becomesPublished || !sameAction(before.primaryAction, a.primaryAction) || !sameAction(before.secondaryAction, a.secondaryAction)) {
     await assertTargets(a);
@@ -453,7 +479,18 @@ const publicAction = (a, platform) => {
   return out;
 };
 
-export const toPublicAnnouncement = (doc, platform) => ({
+/**
+ * When the card stops being valid for this member: the end of the announcement
+ * for absolute; for localTime the end of today's local window (the member's
+ * clock), so a cached card disappears at 18:00 their time, not at the envelope.
+ */
+const publicEndsAt = (doc, timezone) => {
+  if (!isLocalTime(doc) || !doc.localWindow) return iso(doc.endsAt);
+  const today = userToday(clockNow(), timezone);
+  return iso(memberWindowBounds({ ...doc.localWindow, startDay: today, endDay: today }, timezone).endsAt);
+};
+
+export const toPublicAnnouncement = (doc, platform, timezone = DEFAULT_USER_TIMEZONE) => ({
   id: String(doc._id),
   type: doc.type,
   badgeLabel: doc.badgeLabel,
@@ -472,8 +509,11 @@ export const toPublicAnnouncement = (doc, platform) => ({
   // No announcement can be closed without a button tap, whatever its priority.
   dismissible: false,
   revision: doc.revision,
-  endsAt: iso(doc.endsAt),
+  endsAt: publicEndsAt(doc, timezone),
 });
+
+/** The most live candidates the app's queue reads before choosing its 3 (approved exception: a fixed cap, not a page). */
+export const MAX_ACTIVE_CANDIDATES = 100;
 
 /** The live-window candidate query (announcement_state_window index). */
 export const candidateFilter = (now, platform) => ({
@@ -486,19 +526,27 @@ export const candidateFilter = (now, platform) => ({
 /**
  * What the app should show now: live, for this platform, and due for this
  * member by frequency and acknowledgement - at most 3, most urgent first.
- * Two queries: the candidates, then this member's states for them.
+ * Two queries: the candidates (UTC window / envelope), then this member's
+ * states for the ones live in their own zone ([timezone], req.timezone):
+ * localTime announcements are kept only inside the member's local window.
  */
-export const listActiveAnnouncements = async (userId, platform, sessionId) => {
+export const listActiveAnnouncements = async (userId, platform, sessionId, timezone = DEFAULT_USER_TIMEZONE) => {
   const now = clockNow();
-  const candidates = await Announcement.find(candidateFilter(now, platform), { name: 0, createdBy: 0, updatedBy: 0 }).lean();
+  // ponytail: candidates capped at MAX_ACTIVE_CANDIDATES, newest start first - live
+  // announcements are a handful; past the cap an old one could go unseen.
+  const found = await Announcement.find(candidateFilter(now, platform), { name: 0, createdBy: 0, updatedBy: 0 })
+    .sort({ startsAt: -1, _id: -1 })
+    .limit(MAX_ACTIVE_CANDIDATES)
+    .lean();
+  const candidates = found.filter((c) => isLiveFor(c, now, timezone));
   if (!candidates.length) return [];
   const states = await AnnouncementUserState.find({ userId, announcementId: { $in: candidates.map((c) => c._id) } }).lean();
   const stateOf = new Map(states.map((s) => [String(s.announcementId), s]));
   return candidates
-    .filter((c) => isEligible(c, stateOf.get(String(c._id)) ?? null, { now, sessionId }))
+    .filter((c) => isEligible(c, stateOf.get(String(c._id)) ?? null, { now, sessionId, timezone }))
     .sort(compareForApp)
     .slice(0, MAX_ACTIVE_ANNOUNCEMENTS)
-    .map((c) => toPublicAnnouncement(c, platform));
+    .map((c) => toPublicAnnouncement(c, platform, timezone));
 };
 
 /**
@@ -506,25 +554,25 @@ export const listActiveAnnouncements = async (userId, platform, sessionId) => {
  * uses up oncePerDay / oncePerSession for that day / session (but only an
  * impression counts as "seen" for stats and oncePerUser).
  */
-const seenNowFor = (doc, sessionId, now) => ({
-  lastSeenDay: { $literal: dayIn(now, doc.timezone) },
+const seenNowFor = (doc, sessionId, now, timezone) => ({
+  lastSeenDay: { $literal: frequencyDayOf(doc, now, timezone) },
   ...(sessionId ? { lastSessionId: { $literal: sessionId } } : {}),
 });
 
 /** The member-state change an event makes (an update pipeline), or null for none. */
-const stateUpdateFor = (type, doc, sessionId, now) => {
+const stateUpdateFor = (type, doc, sessionId, now, timezone) => {
   if (type === 'impression') {
     return {
       firstSeenAt: { $ifNull: ['$firstSeenAt', now] },
       lastSeenAt: now,
-      ...seenNowFor(doc, sessionId, now),
+      ...seenNowFor(doc, sessionId, now, timezone),
       impressions: { $add: [{ $ifNull: ['$impressions', 0] }, 1] },
     };
   }
   if (['acknowledge', 'primaryClick', 'secondaryClick'].includes(type)) {
-    return { acknowledgedAt: { $ifNull: ['$acknowledgedAt', now] }, ...seenNowFor(doc, sessionId, now) };
+    return { acknowledgedAt: { $ifNull: ['$acknowledgedAt', now] }, ...seenNowFor(doc, sessionId, now, timezone) };
   }
-  if (type === 'dismiss') return { dismissedAt: now, ...seenNowFor(doc, sessionId, now) };
+  if (type === 'dismiss') return { dismissedAt: now, ...seenNowFor(doc, sessionId, now, timezone) };
   return null;
 };
 
@@ -562,29 +610,33 @@ const isDuplicateKey = (error) => error?.code === 11000 || error?.errorResponse?
 /**
  * Records one interaction. Idempotent on (user, eventId): a repeat returns
  * { recorded: false } and changes nothing. An impression needs the
- * announcement live for this member's platform; other events are accepted
- * until 24 h after the end.
+ * announcement live for this member's platform (and, for localTime, inside
+ * their local window in [timezone]); other events are accepted until 24 h
+ * after the end.
  *
  * The event row, the member's state and the list's running totals are written
  * in ONE transaction: a crash or error part-way leaves none of them, so the
  * totals always match the stored events, and the app's retry (same eventId)
  * records the event exactly once.
  */
-export const recordAnnouncementEvent = async (userId, id, input, platform) => {
+export const recordAnnouncementEvent = async (userId, id, input, platform, timezone = DEFAULT_USER_TIMEZONE) => {
   const doc = await findDoc(id);
   if (!doc) throw announcementNotFound();
   const now = clockNow();
   const t = now.getTime();
   const reachable = audienceMatches(doc.audience, platform);
+  // Taps run from the start to 24 h after the end - for localTime, THIS
+  // member's own first opening and last closing of the window.
+  const bounds = isLocalTime(doc) && doc.localWindow ? memberWindowBounds(doc.localWindow, timezone) : doc;
   const ok =
     input.type === 'impression'
-      ? reachable && isLiveAt(doc, now)
+      ? reachable && isLiveFor(doc, now, timezone)
       : reachable &&
         doc.state !== 'draft' &&
-        doc.startsAt &&
-        doc.endsAt &&
-        doc.startsAt.getTime() <= t &&
-        t < doc.endsAt.getTime() + LATE_EVENT_MS;
+        bounds.startsAt &&
+        bounds.endsAt &&
+        bounds.startsAt.getTime() <= t &&
+        t < bounds.endsAt.getTime() + LATE_EVENT_MS;
   if (!ok) throw announcementNotFound();
 
   const memberId = new mongoose.Types.ObjectId(String(userId));
@@ -599,7 +651,7 @@ export const recordAnnouncementEvent = async (userId, id, input, platform) => {
   });
   const invalid = row.validateSync();
   if (invalid) throw invalid;
-  const set = stateUpdateFor(input.type, doc, input.sessionId, now);
+  const set = stateUpdateFor(input.type, doc, input.sessionId, now, timezone);
 
   const write = async () => {
     const session = await mongoose.startSession();

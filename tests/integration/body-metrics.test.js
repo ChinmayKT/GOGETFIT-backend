@@ -229,9 +229,20 @@ test('invalid measurements and forbidden fields are refused', async () => {
   assert.equal(await BodyMetrics.countDocuments(), 0);
 });
 
-test('any number is accepted: no range, whole-number, precision or length limit', async () => {
+test('circumference measurements must be 0-200 cm (both inclusive); weight, age and height have no such limit; no precision limit', async () => {
   const e = await enroll(member, coachA);
-  const free = { weight: 0.5, neck: 12, chest: 999.125, waist: 1234567.75, hips: 30.123456, rightArm: 3 };
+  const CM_KEYS = ['neck', 'chest', 'rightArm', 'leftArm', 'waist', 'hips', 'rightThigh', 'leftThigh'];
+  for (const key of CM_KEYS) {
+    for (const value of [-1, -0.01, 200.01, 201, 6060606060, 1e308]) {
+      const res = await save(e._id, { measurements: { [key]: value } });
+      assert.equal(res.status, 400, `${key}=${value}`);
+      assert.equal(res.body.error.code, 'VALIDATION_ERROR');
+      assert.equal(res.body.error.message, 'Please enter a measurement between 0 and 200 cm.');
+      assert.equal(res.body.error.details.field, key);
+    }
+  }
+  assert.equal(await BodyMetrics.countDocuments(), 0);
+  const free = { weight: 0.5, neck: 0, chest: 200, waist: 99.75, hips: 30.123456, rightArm: 3, height: 205 };
   const res = await save(e._id, { measurements: free });
   assert.equal(res.status, 201, JSON.stringify(res.body));
   const doc = await stored(e._id);

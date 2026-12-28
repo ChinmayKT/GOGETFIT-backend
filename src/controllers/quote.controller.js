@@ -12,7 +12,7 @@ import { validateQuoteBody, validateQuoteSearchQuery } from '../validators/quote
 
 const quoteNotFound = () => notFound(ERROR_CODES.QUOTE_NOT_FOUND, 'Quote not found');
 
-/** GET /api/quotes - public, read-only (as legacy GetQuotes was). */
+/** GET /api/quotes - public, read-only (as legacy GetQuotes was): one random quote, as a one-item list. */
 export const getPublicQuotes = async (req, res, next) => {
   try {
     res.status(200).json({ success: true, data: { quotes: await listPublicQuotes() } });
@@ -21,11 +21,11 @@ export const getPublicQuotes = async (req, res, next) => {
   }
 };
 
-/** GET /api/admin/quotes?search= */
+/** GET /api/admin/quotes?search&page - 25 per page; total is every match, not the page. */
 export const getAdminQuotes = async (req, res, next) => {
   try {
-    const rows = await findQuotes(validateQuoteSearchQuery(req.query));
-    res.status(200).json({ success: true, data: { quotes: rows.map(toAdminQuote), total: rows.length } });
+    const { rows, total, pagination } = await findQuotes(validateQuoteSearchQuery(req.query));
+    res.status(200).json({ success: true, data: { quotes: rows.map(toAdminQuote), total, pagination } });
   } catch (error) {
     next(error);
   }

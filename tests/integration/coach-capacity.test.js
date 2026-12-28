@@ -206,7 +206,7 @@ test('an unlimited coach given an allocation starts the 9, 3, 3 release from the
 });
 
 const manualInput = (coach, member, enrollDate) => ({
-  userId: member._id, planId: plan._id, coachId: coach._id, couponId: null, enrollDate, startDate: null, endDate: null,
+  userId: member._id, planId: plan._id, coachId: coach._id, couponId: null, enrollDate,
   payment: { method: 'cash', amount: 4999, paidAt: enrollDate, referenceId: null, notes: null },
 });
 

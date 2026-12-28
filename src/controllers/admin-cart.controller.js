@@ -63,6 +63,7 @@ export const getAdminCartItems = async (req, res, next) => {
           pageSize: result.pageSize,
           total: result.total,
           totalPages: result.totalPages,
+          hasMore: result.hasMore,
         },
       },
     });

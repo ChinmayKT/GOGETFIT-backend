@@ -55,7 +55,7 @@ test('apply creates one FAQ per row; a re-run changes nothing and never duplicat
   assert.equal(doc.createdBy, null, 'no invented admin');
   assert.equal(doc.migration.runId, 'r1');
   // Listed in legacy faq_id order, whatever order they were loaded in.
-  assert.deepEqual((await findFaqs()).map((f) => f.question), ['Q1', 'Q2', 'Q3']);
+  assert.deepEqual((await findFaqs()).rows.map((f) => f.question), ['Q1', 'Q2', 'Q3']);
 });
 
 test('a legacy change flows in; a portal edit is never overwritten; portal FAQs are never touched', async () => {

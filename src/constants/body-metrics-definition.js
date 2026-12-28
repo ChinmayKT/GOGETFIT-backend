@@ -5,7 +5,8 @@
  * (lib/features/body_metrics/domain/body_metric.dart, `bodyMetrics`): three
  * personal metrics and eight body measurements, stored in the app's canonical
  * units - years, centimetres, kilograms. min / max describe the usual range
- * only: any finite number is accepted. Nothing is invented here.
+ * only. The circumference measurements marked rangeChecked must be 0-200 cm
+ * (constants/measurement-limits.js); any other finite number is accepted.
  *
  * Media: three required photos and one optional video, stored by reference.
  */
@@ -20,14 +21,14 @@ export const BODY_MEASUREMENTS = [
   { key: 'age', label: 'Age', unit: 'years', min: 13, max: 80, optional: true },
   { key: 'height', label: 'Height', unit: 'cm', min: 120, max: 220, optional: true },
   { key: 'weight', label: 'Weight', unit: 'kg', min: 30, max: 250 },
-  { key: 'neck', label: 'Neck', unit: 'cm', min: 25, max: 60 },
-  { key: 'chest', label: 'Chest', unit: 'cm', min: 60, max: 160 },
-  { key: 'rightArm', label: 'Right Arm', unit: 'cm', min: 15, max: 60 },
-  { key: 'leftArm', label: 'Left Arm', unit: 'cm', min: 15, max: 60 },
-  { key: 'waist', label: 'Waist', unit: 'cm', min: 50, max: 160 },
-  { key: 'hips', label: 'Hips', unit: 'cm', min: 60, max: 170 },
-  { key: 'rightThigh', label: 'Right Thigh', unit: 'cm', min: 30, max: 90 },
-  { key: 'leftThigh', label: 'Left Thigh', unit: 'cm', min: 30, max: 90 },
+  { key: 'neck', label: 'Neck', unit: 'cm', rangeChecked: true, min: 25, max: 60 },
+  { key: 'chest', label: 'Chest', unit: 'cm', rangeChecked: true, min: 60, max: 160 },
+  { key: 'rightArm', label: 'Right Arm', unit: 'cm', rangeChecked: true, min: 15, max: 60 },
+  { key: 'leftArm', label: 'Left Arm', unit: 'cm', rangeChecked: true, min: 15, max: 60 },
+  { key: 'waist', label: 'Waist', unit: 'cm', rangeChecked: true, min: 50, max: 160 },
+  { key: 'hips', label: 'Hips', unit: 'cm', rangeChecked: true, min: 60, max: 170 },
+  { key: 'rightThigh', label: 'Right Thigh', unit: 'cm', rangeChecked: true, min: 30, max: 90 },
+  { key: 'leftThigh', label: 'Left Thigh', unit: 'cm', rangeChecked: true, min: 30, max: 90 },
 ];
 
 export const BODY_MEASUREMENT_KEYS = BODY_MEASUREMENTS.map((m) => m.key);

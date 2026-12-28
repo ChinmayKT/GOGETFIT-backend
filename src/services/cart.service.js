@@ -8,12 +8,13 @@ import GogetfitPlan, { PLAN_CURRENCY } from '../models/gogetfit-plan.model.js';
 import GoGetFitCoins from '../models/gogetfit-coins.model.js';
 import { ROLE_CLIENT, mergeRoles } from '../constants/roles.js';
 import User from '../models/user.model.js';
-import { getCouponStatus } from '../utils/coupon-status.js';
+import { couponStatusFilter, getCouponStatus } from '../utils/coupon-status.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { assertCoachHasSlots, consumeSlots, prepareBooking, seatsForPlan } from './coach-capacity.service.js';
 import { recordReferralForEnrollment, resolveAmbassadorCoupon } from './brand-ambassador.service.js';
 import { priceAfterCoupon } from './enrolled-client.service.js';
-import { toMemberCoach } from './coach.service.js';
+import { countClientsCoached, toMemberCoach } from './coach.service.js';
 import { toMemberPlan } from './gogetfit-plan.service.js';
 import { traced } from '../logging/index.js';
 
@@ -30,8 +31,12 @@ const iso = (date) => (date ? new Date(date).toISOString() : null);
 
 const toImageRef = (image) => (image?.url ? { url: image.url, storageKey: image.storageKey ?? null } : null);
 
-/** What the cart and checkout screens show for one item. */
-export const toCartItem = (doc, pricing = null) => ({
+/**
+ * What the cart and checkout screens show for one item. [clientsCoachedCount]
+ * is the coach's real lifetime client count (countClientsCoached - the same
+ * rule as GET /coaches); 0 when not worked out.
+ */
+export const toCartItem = (doc, pricing = null, clientsCoachedCount = 0) => ({
   id: String(doc._id),
   status: doc.status,
   addedAt: iso(doc.addedAt),
@@ -42,13 +47,20 @@ export const toCartItem = (doc, pricing = null) => ({
    * same mappers. The app parses a cart line with the models it already has,
    * and the two surfaces cannot drift apart.
    */
-  coach: doc.coachId ? toMemberCoach(doc.coachId, doc.coachId.userId) : null,
+  coach: doc.coachId ? toMemberCoach(doc.coachId, doc.coachId.userId, null, clientsCoachedCount) : null,
   plan: doc.planId ? toMemberPlan(doc.planId) : null,
   /** The live price, flattened for convenience; the same figure as plan.pricing.basePrice. */
   price: doc.planId?.pricing?.basePrice ?? null,
   currency: PLAN_CURRENCY,
   pricing,
 });
+
+/** Each cart line's coach's real client count, keyed by coach id, in one query. */
+const coachCountsFor = async (docs) => {
+  const ids = [...new Map(docs.filter((d) => d.coachId?._id).map((d) => [String(d.coachId._id), d.coachId._id])).values()];
+  return ids.length ? countClientsCoached(ids) : new Map();
+};
+const countFor = (counts, doc) => (doc.coachId?._id ? counts.get(String(doc.coachId._id)) ?? 0 : 0);
 
 const POPULATE = [
   {
@@ -154,7 +166,8 @@ export const listCart = async (userId) => {
     .populate(POPULATE)
     .lean();
 
-  const items = docs.map((doc) => toCartItem(doc));
+  const counts = await coachCountsFor(docs);
+  const items = docs.map((doc) => toCartItem(doc, null, countFor(counts, doc)));
   const subtotal = items.reduce((sum, item) => sum + (item.price ?? 0), 0);
 
   return { items, count: items.length, subtotal, currency: PLAN_CURRENCY };
@@ -171,7 +184,7 @@ const addToCartImpl = async (userId, { coachId, planId }) => {
   try {
     const created = await CartItem.create({ userId, coachId, planId, status: 'active', addedAt: new Date() });
     const doc = await CartItem.findById(created._id).populate(POPULATE).lean();
-    return toCartItem(doc);
+    return toCartItem(doc, null, countFor(await coachCountsFor([doc]), doc));
   } catch (error) {
     if (error?.code === 11000) {
       throw conflict(ERROR_CODES.CART_ITEM_EXISTS, 'This plan is already in your cart');
@@ -198,21 +211,34 @@ const removeFromCartImpl = async (userId, cartItemId) => {
   return doc ? toCartItem(doc) : null;
 };
 
-/** Coupons a member may choose at checkout: public and active today. */
-export const listMemberCoupons = async (at = new Date()) => {
-  const docs = await Coupon.find({ visibility: 'public' }, { code: 1, description: 1, discount: 1, validFrom: 1, validTo: 1 })
-    .sort({ 'discount.value': -1, code: 1 })
-    .lean();
+/**
+ * Coupons a member may choose at checkout: public and active today, one page
+ * of 25 ([params.page]). Validity is part of the query (the same rule as
+ * getCouponStatus), so expired coupons are never read; biggest discount first,
+ * code then _id as tie-breakers so pages never overlap.
+ */
+export const listMemberCoupons = async (params = {}, at = new Date()) => {
+  const { page, pageSize, skip } = pageParams(params);
+  const filter = { visibility: 'public', ...couponStatusFilter('active', at) };
+  const [docs, total] = await Promise.all([
+    Coupon.find(filter, { code: 1, description: 1, discount: 1, validTo: 1 })
+      .sort({ 'discount.value': -1, code: 1, _id: 1 })
+      .skip(skip)
+      .limit(pageSize)
+      .lean(),
+    Coupon.countDocuments(filter),
+  ]);
 
-  return docs
-    .filter((c) => getCouponStatus(c.validFrom, c.validTo, at) === 'active')
-    .map((c) => ({
+  return {
+    coupons: docs.map((c) => ({
       id: String(c._id),
       code: c.code,
       description: c.description ?? null,
       discountPercent: c.discount?.value ?? 0,
       validTo: iso(c.validTo),
-    }));
+    })),
+    pagination: pageMeta(page, pageSize, total),
+  };
 };
 
 /**
@@ -228,7 +254,7 @@ const quoteCartItemImpl = async (userId, cartItemId, { couponId = null, couponCo
   const { plan } = await assertPurchasable({ coachId: item.coachId, planId: item.planId });
   if (useCoins) {
     const doc = await CartItem.findById(item._id).populate(POPULATE).lean();
-    return toCartItem(doc, { ...(await priceWithCoins(plan.pricing.basePrice, userId)), currency: PLAN_CURRENCY, coupon: null });
+    return toCartItem(doc, { ...(await priceWithCoins(plan.pricing.basePrice, userId)), currency: PLAN_CURRENCY, coupon: null }, countFor(await coachCountsFor([doc]), doc));
   }
   const coupon = await resolveMemberCoupon(couponId, { code: couponCode, at, userId });
   const pricing = priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
@@ -247,7 +273,7 @@ const quoteCartItemImpl = async (userId, cartItemId, { couponId = null, couponCo
           kind: coupon.ambassador ? 'ambassador' : 'coupon',
         }
       : null,
-  });
+  }, countFor(await coachCountsFor([doc]), doc));
 };
 
 /**

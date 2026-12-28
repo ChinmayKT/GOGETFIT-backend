@@ -235,17 +235,18 @@ test('1, 10-12. list: server-side pagination, name search, type/level filters, s
     assert.equal((await create(validPlan({ name, planType, coachLevel, pricing: { basePrice, reward } }))).status, 201);
   }
 
+  // pageSize=2 is clamped to the standard 25: all five fit on page 1.
   const page1 = await list('?page=1&pageSize=2');
-  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 2, total: 5, totalPages: 3 });
+  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 25, total: 5, totalPages: 1, hasMore: false });
   // Default order is creation order, oldest first - the legacy list's order.
-  assert.deepEqual(page1.body.data.plans.map((p) => p.name), ['12 WEEKS GOGETFIT PLAN', '24 WEEKS GOGETFIT PLAN']);
-  assert.equal((await list('?page=3&pageSize=2')).body.data.plans.length, 1);
+  assert.deepEqual(page1.body.data.plans.slice(0, 2).map((p) => p.name), ['12 WEEKS GOGETFIT PLAN', '24 WEEKS GOGETFIT PLAN']);
+  assert.equal((await list('?page=2&pageSize=2')).body.data.plans.length, 0);
 
   const names = async (qs) => (await list(qs)).body.data.plans.map((p) => p.name);
   assert.deepEqual(await names('?search=couple'), ['12 WEEKS COUPLE GOGETFIT PLAN']);
   assert.deepEqual(await names('?planType=Challenge'), ['12 WEEKS GOGETFIT PLAN (CHALLENGE)']);
   assert.deepEqual(await names('?coachLevel=LEVEL 3'), ['52 WEEKS GOGETFIT PLAN']);
-  assert.deepEqual(await names('?sortKey=basePrice&sortDir=desc&pageSize=1'), ['52 WEEKS GOGETFIT PLAN']);
+  assert.deepEqual((await names('?sortKey=basePrice&sortDir=desc&pageSize=1'))[0], '52 WEEKS GOGETFIT PLAN');
   assert.deepEqual(await names('?search=nothing-like-this'), []);
 
   assert.equal((await list('?planType=Other')).status, 400);

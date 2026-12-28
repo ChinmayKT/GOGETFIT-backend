@@ -11,6 +11,7 @@ import {
 } from '../constants/questionnaire-definition.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import { validateQuestionnaireSave } from '../validators/questionnaire.validator.js';
+import { storageDayOf } from '../utils/user-timezone.js';
 import { traced } from '../logging/index.js';
 
 /**
@@ -75,6 +76,9 @@ export const toQuestionnaire = (doc) => {
             enrollDate: iso(enrollment.enrollDate),
             startDate: iso(enrollment.startDate),
             endDate: iso(enrollment.endDate),
+            // Plan days as yyyy-mm-dd (IST storage decoded); additive.
+            startDay: storageDayOf(enrollment.startDate),
+            endDay: storageDayOf(enrollment.endDate),
           },
         }
       : {}),

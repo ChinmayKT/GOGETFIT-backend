@@ -1,19 +1,21 @@
 import mongoose from 'mongoose';
 
-import env from '../config/env.js';
 import DietPlan from '../models/diet-plan.model.js';
 import EnrolledClient, { currentEnrollmentOf, enrollmentLifecycle, unlocksPlan } from '../models/enrolled-client.model.js';
 import GogetfitPlan from '../models/gogetfit-plan.model.js';
 import WorkoutPlan from '../models/workout-plan.model.js';
 import { addCalendarDays, businessDayOf, startOfBusinessDay } from '../utils/business-date.js';
+import { DEFAULT_USER_TIMEZONE, startOfUserDay, storageDayOf, userToday } from '../utils/user-timezone.js';
 import { AppError, ERROR_CODES, conflict, forbidden } from '../utils/errors.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
 import { traced } from '../logging/index.js';
 
 /**
  * A member's coaching-plan lifecycle, from their enrollments - the one place
  * the app's plan permissions and the food-log authorization are decided
- * (each enrollment by enrollmentLifecycle: IST calendar days, end inclusive).
+ * (each enrollment by enrollmentLifecycle: the member's calendar day in their
+ * own zone against the plan's stored days, end inclusive).
  *
  * Buying a plan never unlocks anything: only the coach's Start does - the
  * features at once, the official days (duration, weeks, expiry) from the
@@ -32,19 +34,23 @@ export const planNotActive = (message = 'Food intake submission is available onl
  *  - A scheduled plan the coach has started (first official day tomorrow)
  *    authorizes everything at once; its dates are not moved.
  *  - Not started, completed, stopped and deleted enrollments authorize nothing.
+ *
+ * [timeZone]: the member's governing zone (req.timezone for the member,
+ * timezoneOfUserId for a coach view); Asia/Kolkata when none is passed. A
+ * plan then expires at the member's own midnight after its last day.
  */
-export const planAccessOf = async (userId, now = new Date()) => {
+export const planAccessOf = async (userId, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
   const docs = await EnrolledClient.find(
     { userId, hasStarted: true, isDeleted: { $ne: true } },
     { planId: 1, coachId: 1, startDate: 1, endDate: 1, startedAt: 1, stoppedAt: 1, hasStarted: 1, isDeleted: 1 },
   )
     .sort({ startDate: -1, _id: -1 })
     .lean();
-  const active = docs.find((d) => enrollmentLifecycle(d, now) === 'active') ?? null;
-  const scheduled = docs.find((d) => enrollmentLifecycle(d, now) === 'scheduled') ?? null;
+  const active = docs.find((d) => enrollmentLifecycle(d, now, timeZone) === 'active') ?? null;
+  const scheduled = docs.find((d) => enrollmentLifecycle(d, now, timeZone) === 'scheduled') ?? null;
   const current = active ?? scheduled;
   // The enrollment unlocking the plan features now (currentEnrollmentOf).
-  const unlocked = currentEnrollmentOf(docs, now);
+  const unlocked = currentEnrollmentOf(docs, now, timeZone);
   return {
     enrollment: unlocked,
     access: {
@@ -55,9 +61,10 @@ export const planAccessOf = async (userId, now = new Date()) => {
       canSetOwnCalorieGoal: !current,
       activeEnrollmentId: unlocked ? String(unlocked._id) : null,
       activePlanId: unlocked?.planId ? String(unlocked.planId) : null,
-      // The current (active, else scheduled) plan's days, YYYY-MM-DD in IST.
-      planStartDate: current ? businessDayOf(current.startDate) : null,
-      planEndDate: current ? businessDayOf(current.endDate) : null,
+      // The current (active, else scheduled) plan's days, YYYY-MM-DD as
+      // stored (storageDayOf - plan days are never re-read in a member zone).
+      planStartDate: current ? storageDayOf(current.startDate) : null,
+      planEndDate: current ? storageDayOf(current.endDate) : null,
     },
   };
 };
@@ -86,12 +93,14 @@ export const planAccessOf = async (userId, now = new Date()) => {
  * does not begin after the active plan's last day never counts.
  *
  * refreshAt: the instant (ISO) the answer may change by the calendar alone -
- * the day after the current plan's last day (end inclusive), or a scheduled
- * plan's first day when only that unlocks it; null when no date is pending.
+ * the member's local midnight starting the day after the current plan's last
+ * day (end inclusive), or a scheduled plan's first day when only that unlocks
+ * it; null when no date is pending. serverToday / timezone: the member's day
+ * and governing zone ([timeZone], Asia/Kolkata by default).
  */
-export const planStatusOf = async (userId, now = new Date()) => {
+export const planStatusOf = async (userId, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
   const [{ access }, docs] = await Promise.all([
-    planAccessOf(userId, now),
+    planAccessOf(userId, now, timeZone),
     EnrolledClient.find(
       { userId, isDeleted: { $ne: true } },
       { startDate: 1, endDate: 1, startedAt: 1, stoppedAt: 1, hasStarted: 1, isDeleted: 1, enrollDate: 1 },
@@ -99,12 +108,12 @@ export const planStatusOf = async (userId, now = new Date()) => {
       .sort({ enrollDate: -1, _id: -1 })
       .lean(),
   ]);
-  const lifecycles = docs.map((d) => enrollmentLifecycle(d, now));
+  const lifecycles = docs.map((d) => enrollmentLifecycle(d, now, timeZone));
   const awaitingStart = lifecycles.includes('not_started');
   const activeEnd = access.status === 'active' ? access.planEndDate : null;
   const hasUpcomingPlan =
     awaitingStart ||
-    (activeEnd !== null && docs.some((d, i) => lifecycles[i] === 'scheduled' && businessDayOf(d.startDate) > activeEnd));
+    (activeEnd !== null && docs.some((d, i) => lifecycles[i] === 'scheduled' && storageDayOf(d.startDate) > activeEnd));
   let lifecycle = 'none';
   if (access.status !== 'none') lifecycle = access.status;
   else if (awaitingStart) lifecycle = 'not_started';
@@ -112,9 +121,9 @@ export const planStatusOf = async (userId, now = new Date()) => {
 
   let refreshAt = null;
   if (access.planEndDate && (access.planActive || access.status === 'active')) {
-    refreshAt = startOfBusinessDay(addCalendarDays(access.planEndDate, 1)).toISOString();
+    refreshAt = startOfUserDay(addCalendarDays(access.planEndDate, 1), timeZone).toISOString();
   } else if (access.status === 'scheduled' && access.planStartDate) {
-    refreshAt = startOfBusinessDay(access.planStartDate).toISOString();
+    refreshAt = startOfUserDay(access.planStartDate, timeZone).toISOString();
   }
 
   return {
@@ -123,8 +132,8 @@ export const planStatusOf = async (userId, now = new Date()) => {
     hasEnrollment: docs.length > 0,
     awaitingStart,
     hasUpcomingPlan,
-    serverToday: businessDayOf(now),
-    timezone: env.businessTimezone,
+    serverToday: userToday(now, timeZone),
+    timezone: timeZone,
     refreshAt,
   };
 };
@@ -141,19 +150,20 @@ export const unstartedEnrollmentIds = (userId) =>
 /**
  * The enrollments whose diet and workout plans the member does not see on
  * [day] (YYYY-MM-DD): the unstarted ones, and a stopped one from the day it
- * was stopped on - its plans stay stored, and its earlier days readable.
+ * was stopped on - its plans stay stored, and its earlier days readable. The
+ * stop day is the member's own day of the stop instant ([timeZone]).
  */
-export const hiddenEnrollmentIdsOn = async (userId, day) => {
+export const hiddenEnrollmentIdsOn = async (userId, day, timeZone = DEFAULT_USER_TIMEZONE) => {
   const docs = await EnrolledClient.find(
     { userId, $or: [{ hasStarted: { $ne: true } }, { stoppedAt: { $ne: null } }] },
     { hasStarted: 1, stoppedAt: 1 },
   ).lean();
-  return docs.filter((d) => !d.hasStarted || businessDayOf(d.stoppedAt) <= day).map((d) => d._id);
+  return docs.filter((d) => !d.hasStarted || userToday(d.stoppedAt, timeZone) <= day).map((d) => d._id);
 };
 
 /** The enrollment authorizing the plan features now; 403 without one. */
-export const requireActivePlan = async (userId, now = new Date()) => {
-  const { enrollment } = await planAccessOf(userId, now);
+export const requireActivePlan = async (userId, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
+  const { enrollment } = await planAccessOf(userId, now, timeZone);
   if (!enrollment) throw planNotActive();
   return enrollment;
 };
@@ -194,28 +204,33 @@ export const lockMemberPlans = async (userId, session) => {
   if (matchedCount !== 1) throw new Error(`Plan start lock missing for member ${userId}`);
 };
 
-/** 409 ACTIVE_PLAN_EXISTS - a plan of the member has not expired yet. */
-export const activePlanExists = (live) =>
-  new AppError(
-    409,
-    ERROR_CODES.ACTIVE_PLAN_EXISTS,
-    "The client's current plan is still active. You can start this plan only after the current plan expires.",
-    { currentPlanEndDate: live?.endDate ? businessDayOf(live.endDate) : null },
-  );
+/** The coach-facing title and message of a refused Start of a queued plan. */
+export const PLAN_QUEUED_TITLE = 'Plan is Queued';
+export const PLAN_QUEUED_MESSAGE = 'This client is currently on an active plan. The queued plan can be started once the current plan expires.';
+
+/**
+ * 409 PLAN_QUEUED - another plan of the member has not expired yet, so the
+ * plan being started is queued behind it (plan-queue.service.js).
+ */
+export const planQueued = (live) =>
+  new AppError(409, ERROR_CODES.PLAN_QUEUED, PLAN_QUEUED_MESSAGE, {
+    title: PLAN_QUEUED_TITLE,
+    currentPlanEndDate: live?.endDate ? businessDayOf(live.endDate) : null,
+  });
 
 /**
  * The member's started plan that has not expired yet (active, or started
  * with its first day ahead) other than [exceptId], or null. One rule for
  * every Start: a member has at most one such plan.
  */
-const livePlanOf = async (userId, exceptId, now, session) => {
+const livePlanOf = async (userId, exceptId, now, session, timeZone = DEFAULT_USER_TIMEZONE) => {
   const docs = await EnrolledClient.find(
     { userId, _id: { $ne: exceptId }, hasStarted: true, isDeleted: { $ne: true } },
     { startDate: 1, endDate: 1, startedAt: 1, stoppedAt: 1, hasStarted: 1, isDeleted: 1 },
   )
     .session(session)
     .lean();
-  return docs.find((d) => ['active', 'scheduled'].includes(enrollmentLifecycle(d, now))) ?? null;
+  return docs.find((d) => ['active', 'scheduled'].includes(enrollmentLifecycle(d, now, timeZone))) ?? null;
 };
 
 /**
@@ -226,10 +241,13 @@ const livePlanOf = async (userId, exceptId, now, session) => {
  *    enrollment - every coaching plan includes both (agreed 2026-11-18; the
  *    plans data has no per-plan component list or "ready" state).
  *  - Duration: the plan's durationWeeks from the Plans database.
- *  - Dates: first day = tomorrow (IST); last day = first + weeks x 7 - 1.
- *  - One plan at a time: refused (409 ACTIVE_PLAN_EXISTS) while any other
+ *  - Dates: first day = tomorrow (IST, businessDayOf - wherever the coach or
+ *    the member are); last day = first + weeks x 7 - 1. Unchanged by user
+ *    timezones (docs/timezone.md).
+ *  - One plan at a time: refused (409 PLAN_QUEUED) while any other
  *    started plan of the member has not expired - including on its last day,
- *    until 00:00 IST after it. Nothing is queued or started later by itself.
+ *    until the member's own midnight after it. Nothing is queued or started
+ *    later by itself.
  *  - The check and the write run in one transaction under the member's lock
  *    (lockMemberPlans), so two Starts for one member never both succeed, and
  *    a refused Start writes nothing.
@@ -239,6 +257,14 @@ const startPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date
   const enrollment = await EnrolledClient.findById(enrollmentId, { planId: 1, hasStarted: 1, stoppedAt: 1 }).lean();
   if (enrollment.stoppedAt) throw planStopped();
   if (enrollment.hasStarted) throw conflict(ERROR_CODES.PLAN_ALREADY_STARTED, 'This plan has already been started');
+
+  // Lifecycle reads (the live-plan check, the answer) are the member's day.
+  const timeZone = await timezoneOfUserId(clientId, now);
+  // A queued plan is refused as queued before anything else is checked, so
+  // the coach always sees "Plan is Queued" for it - not, say, a missing diet
+  // plan. Re-checked inside the transaction below, under the member's lock.
+  const liveNow = await livePlanOf(clientId, enrollment._id, now, null, timeZone);
+  if (liveNow) throw planQueued(liveNow);
 
   const [hasDiet, hasWorkout, plan] = await Promise.all([
     DietPlan.exists({ enrollmentId, status: 'active' }),
@@ -263,8 +289,8 @@ const startPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date
   try {
     await session.withTransaction(async () => {
       await lockMemberPlans(clientId, session);
-      const live = await livePlanOf(clientId, enrollment._id, now, session);
-      if (live) throw activePlanExists(live);
+      const live = await livePlanOf(clientId, enrollment._id, now, session, timeZone);
+      if (live) throw planQueued(live);
       // Only an unstarted, live enrollment: a second Start of it finds none.
       started = await EnrolledClient.findOneAndUpdate(
         { _id: enrollment._id, hasStarted: { $ne: true }, stoppedAt: null, isDeleted: { $ne: true } },
@@ -287,7 +313,7 @@ const startPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date
 
   return {
     enrollmentId: String(started._id),
-    lifecycle: enrollmentLifecycle(started, now),
+    lifecycle: enrollmentLifecycle(started, now, timeZone),
     durationWeeks: weeks,
     startedAt: started.startedAt.toISOString(),
     startDate: started.startDate.toISOString(),
@@ -321,6 +347,7 @@ const planStopped = () =>
  */
 const stopPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
+  const timeZone = await timezoneOfUserId(clientId, now);
   await ensureMemberLock(clientId);
   const session = await mongoose.startSession();
   let stopped;
@@ -329,7 +356,7 @@ const stopPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date(
       await lockMemberPlans(clientId, session);
       const doc = await EnrolledClient.findById(enrollmentId).session(session).lean();
       if (doc?.stoppedAt) throw planStopped();
-      if (!unlocksPlan(doc, now)) {
+      if (!unlocksPlan(doc, now, timeZone)) {
         throw conflict(ERROR_CODES.PLAN_NOT_ACTIVE, "Only the client's currently active plan can be stopped");
       }
       stopped = await EnrolledClient.findOneAndUpdate(
@@ -345,7 +372,7 @@ const stopPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date(
 
   return {
     enrollmentId: String(stopped._id),
-    lifecycle: enrollmentLifecycle(stopped, now),
+    lifecycle: enrollmentLifecycle(stopped, now, timeZone),
     status: 'stopped',
     stoppedAt: stopped.stoppedAt.toISOString(),
     stoppedBy: String(stopped.stoppedBy),
@@ -358,35 +385,8 @@ const stopPlanForCoachImpl = async (coachUserId, enrollmentId, { now = new Date(
   };
 };
 
-/**
- * Admin manual enrollment with dates: refused (409 PLAN_OVERLAP) when its
- * days [startDay, endDay] meet the days of another started plan of the
- * member - a coach-started plan's days counting from its Start day (its
- * immediate access). A past, non-overlapping cycle (history) is allowed.
- * Run inside the caller's transaction, after lockMemberPlans (and
- * ensureMemberLock before that transaction).
- */
-export const assertNoOverlappingPlan = async (userId, startDay, endDay, session) => {
-  const docs = await EnrolledClient.find(
-    { userId, hasStarted: true, isDeleted: { $ne: true } },
-    { startDate: 1, endDate: 1, startedAt: 1, stoppedAt: 1 },
-  )
-    .session(session)
-    .lean();
-  const overlapping = docs.some((d) => {
-    if (!d.startDate || !d.endDate) return false;
-    const from = [businessDayOf(d.startDate), d.startedAt && businessDayOf(d.startedAt)].filter(Boolean).sort()[0];
-    // A stopped plan's days end on the day it was stopped.
-    const to = [businessDayOf(d.endDate), d.stoppedAt && businessDayOf(d.stoppedAt)].filter(Boolean).sort()[0];
-    return from <= endDay && startDay <= to;
-  });
-  if (overlapping) {
-    throw conflict(ERROR_CODES.PLAN_OVERLAP, "These dates overlap another plan of this client - a client can have only one plan at a time");
-  }
-};
-
 // Execution logging: start / completion / failure of these operations, tied to the request.
 export const startPlanForCoach = traced('planLifecycle.startPlanForCoach', startPlanForCoachImpl, { event: 'PLAN_START', describe: (coachUserId, enrollmentId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId) }) });
 export const stopPlanForCoach = traced('planLifecycle.stopPlanForCoach', stopPlanForCoachImpl, { event: 'PLAN_STOP', describe: (coachUserId, enrollmentId) => ({ coachUserId: String(coachUserId), enrollmentId: String(enrollmentId) }) });
 
-export default { planAccessOf, requireActivePlan, startPlanForCoach, stopPlanForCoach, planNotActive, ensureMemberLock, lockMemberPlans, assertNoOverlappingPlan };
+export default { planAccessOf, requireActivePlan, startPlanForCoach, stopPlanForCoach, planNotActive, ensureMemberLock, lockMemberPlans };

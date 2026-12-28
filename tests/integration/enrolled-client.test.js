@@ -722,7 +722,7 @@ test('21. the list paginates and caps the page size', async () => {
   await seedUser(197);
   await seedPlan(15);
   await migrate(
-    Array.from({ length: 12 }, (_, i) =>
+    Array.from({ length: 60 }, (_, i) =>
       legacyRow({ enrollment_id: 100 + i, transaction_id: `t${i}`, p_transaction_id: `t${i}` }),
     ),
   );
@@ -737,10 +737,13 @@ test('21. the list paginates and caps the page size', async () => {
     token: adminToken,
   });
 
-  assert.equal(first.body.data.enrolledClients.length, 5);
+  // Every page is 25 whatever size is asked for (utils/pagination.js).
+  assert.equal(first.body.data.enrolledClients.length, 25);
   assert.equal(first.body.data.pagination.totalPages, 3);
-  assert.equal(third.body.data.enrolledClients.length, 2);
-  assert.equal(capped.body.data.pagination.pageSize, 100);
+  assert.equal(first.body.data.pagination.hasMore, true);
+  assert.equal(third.body.data.enrolledClients.length, 10);
+  assert.equal(third.body.data.pagination.hasMore, false);
+  assert.equal(capped.body.data.pagination.pageSize, 25);
 });
 
 test('22. the list filters by relationship and status', async () => {
@@ -948,19 +951,19 @@ test('29. groupBy=user returns one row per member with their current enrollment'
 
 test('30. groupBy=user pages over members, each exactly once', async () => {
   const plan = await seedPlan(15);
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 30; i += 1) {
     const user = await seedUser(600 + i);
     await enrollAt(user, plan, 100 + i, 'ended');
     await enrollAt(user, plan, 10 + i, 'ended');
   }
 
   const pages = [];
-  for (let page = 1; page <= 3; page += 1) pages.push(await grouped(`&page=${page}&pageSize=2`));
+  for (let page = 1; page <= 2; page += 1) pages.push(await grouped(`&page=${page}&pageSize=2`));
 
-  assert.deepEqual(pages[0].body.data.pagination, { page: 1, pageSize: 2, total: 5, totalPages: 3 });
+  assert.deepEqual(pages[0].body.data.pagination, { page: 1, pageSize: 25, total: 30, totalPages: 2, hasMore: true });
   const users = pages.flatMap((p) => p.body.data.enrolledClients.map((r) => r.client.id));
-  assert.equal(users.length, 5);
-  assert.equal(new Set(users).size, 5);
+  assert.equal(users.length, 30);
+  assert.equal(new Set(users).size, 30);
 });
 
 test('31. groupBy=user search returns the member once', async () => {

@@ -26,7 +26,7 @@ export const MAX_MONTHS = 36;
 /** Dashboard status buckets from the app's lifecycle. Deleted enrollments are left out. */
 export const PLAN_STATUS_BUCKETS = Object.freeze({
   active: 'active',
-  scheduled: 'pending', // bought and started by the coach, first official day still ahead
+  scheduled: 'active', // started by the coach, first official day still ahead: Active from Start Plan (one rule everywhere)
   not_started: 'pending', // bought, not started by the coach yet
   completed: 'completed', // its last day is over (the plan has expired)
   stopped: 'stopped', // ended early by the coach

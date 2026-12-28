@@ -101,7 +101,7 @@ test('daily: every saved day (100, not the latest 5), oldest first, persisted va
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const { points, meta, today } = res.body.data;
   assert.equal(today, daysAgo(0));
-  assert.deepEqual(meta, { count: 100, hasMore: false });
+  assert.deepEqual(meta, { count: 100, limit: 365, hasMore: false });
   assert.equal(points.length, 100);
   assert.equal(points[0].date, daysAgo(99));
   assert.equal(points[99].date, daysAgo(0));
@@ -144,7 +144,7 @@ test('daily: missing values stay null (no food log, incomplete Calorie Out) - ne
 test('daily: nothing saved -> empty points', async () => {
   const res = await get('/api/users/me/graph-stats/daily');
   assert.deepEqual(res.body.data.points, []);
-  assert.deepEqual(res.body.data.meta, { count: 0, hasMore: false });
+  assert.deepEqual(res.body.data.meta, { count: 0, limit: 365, hasMore: false });
 });
 
 test('weekly: every submitted update (30, not the latest 6), oldest first, snapshot + all 9 measurements incl. hips', async () => {
@@ -162,7 +162,7 @@ test('weekly: every submitted update (30, not the latest 6), oldest first, snaps
   const res = await get('/api/users/me/graph-stats/weekly');
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const { points, meta } = res.body.data;
-  assert.deepEqual(meta, { count: 30, hasMore: false });
+  assert.deepEqual(meta, { count: 30, limit: 104, hasMore: false });
   assert.equal(points[0].date, daysAgo(196));
   assert.deepEqual(points.slice(-2).map((p) => p.weeklyUpdateId), [String(sameDayFirst), String(sameDaySecond)]);
   assert.equal(new Set(points.map((p) => p.weeklyUpdateId)).size, 30);
@@ -224,7 +224,7 @@ test('coach: an own client\'s Daily history is exactly what the member sees (ful
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body, (await get('/api/users/me/graph-stats/daily')).body);
   const { points, meta } = res.body.data;
-  assert.deepEqual(meta, { count: 61, hasMore: false });
+  assert.deepEqual(meta, { count: 61, limit: 365, hasMore: false });
   assert.equal(points[0].date, daysAgo(60));
   assert.equal(points[60].date, daysAgo(0));
   assert.equal(points[0].energyBalance, -560);
@@ -250,7 +250,7 @@ test('coach: an own client\'s Weekly history - every update from this coach\'s c
   const res = await get(coachPath(member, 'weekly'), a.user);
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const { points, meta } = res.body.data;
-  assert.deepEqual(meta, { count: 31, hasMore: false });
+  assert.deepEqual(meta, { count: 31, limit: 104, hasMore: false });
   assert.equal(points[0].date, daysAgo(210));
   assert.equal(points[30].date, daysAgo(1));
   assert.equal(points[30].measurements.hipsCm, null);
@@ -296,4 +296,27 @@ test('coach routes: no token is 401; a member (no coach role) is 403, even for t
     assert.equal((await get(coachPath(member, tab), member)).status, 403, tab);
     assert.equal((await get(coachPath(member, tab), other)).status, 403, tab);
   }
+});
+
+test('graph stats are bounded: the newest 365 daily / 104 weekly points, oldest first, hasMore when older exist', async () => {
+  await DailyUpdate.insertMany(Array.from({ length: 400 }, (_, i) => daily(member._id, daysAgo(i))));
+  await WeeklyUpdate.insertMany(Array.from({ length: 110 }, (_, i) => weekly(member._id, daysAgo(7 * i))));
+
+  const started = performance.now();
+  const d = (await get('/api/users/me/graph-stats/daily')).body.data;
+  const w = (await get('/api/users/me/graph-stats/weekly')).body.data;
+  console.log(`graph-stats capped reads (400 daily + 110 weekly seeded): ${(performance.now() - started).toFixed(1)} ms`);
+
+  assert.deepEqual(d.meta, { count: 365, limit: 365, hasMore: true });
+  assert.equal(d.points[0].date, daysAgo(364));
+  assert.equal(d.points[364].date, daysAgo(0));
+  assert.deepEqual(d.points.map((p) => p.date), d.points.map((p) => p.date).sort());
+
+  assert.deepEqual(w.meta, { count: 104, limit: 104, hasMore: true });
+  assert.equal(w.points[0].date, daysAgo(7 * 103));
+  assert.equal(w.points[103].date, daysAgo(0));
+
+  // Exactly at the cap: everything fits, nothing older - hasMore stays false.
+  await DailyUpdate.deleteMany({ clientId: member._id, date: { $lt: daysAgo(364) } });
+  assert.deepEqual((await get('/api/users/me/graph-stats/daily')).body.data.meta, { count: 365, limit: 365, hasMore: false });
 });

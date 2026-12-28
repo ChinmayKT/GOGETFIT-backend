@@ -25,12 +25,7 @@ export const getFreeDietPlans = async (req, res, next) => {
       success: true,
       data: {
         plans: result.rows,
-        pagination: {
-          page: result.page,
-          pageSize: result.pageSize,
-          total: result.total,
-          totalPages: result.totalPages,
-        },
+        pagination: result.pagination,
       },
     });
   } catch (error) {

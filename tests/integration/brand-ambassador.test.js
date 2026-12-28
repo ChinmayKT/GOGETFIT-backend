@@ -431,8 +431,12 @@ test('admin list: search, filter, sort, paging and summary from real records', a
     const found = await req('GET', `/api/admin/ambassadors?search=${encodeURIComponent(search)}`, adminToken);
     assert.deepEqual(found.body.data.ambassadors.map((a) => a.couponCode), ['GGF0001'], search);
   }
-  const paged = await req('GET', '/api/admin/ambassadors?pageSize=1&page=2&sortKey=couponCode&sortDir=asc', adminToken);
-  assert.deepEqual(paged.body.data.ambassadors.map((a) => a.couponCode), ['GGF0002']);
+  // pageSize=1 is not honoured: every page holds 25, so both are on page 1.
+  const paged = await req('GET', '/api/admin/ambassadors?pageSize=1&page=1&sortKey=couponCode&sortDir=asc', adminToken);
+  assert.deepEqual(paged.body.data.ambassadors.map((a) => a.couponCode), ['GGF0001', 'GGF0002']);
+  assert.equal(paged.body.data.pagination.pageSize, 25);
+  const past = await req('GET', '/api/admin/ambassadors?page=2&sortKey=couponCode&sortDir=asc', adminToken);
+  assert.deepEqual(past.body.data.ambassadors, []);
   const inactive = await req('GET', '/api/admin/ambassadors?status=Inactive', adminToken);
   assert.equal(inactive.body.data.pagination.total, 0);
 });

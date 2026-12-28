@@ -79,21 +79,89 @@ test('only days the member submitted, newest first, one per day, totals only', a
   assert.ok(!('meals' in d16), 'no meals in the list');
 });
 
-test('pages by date with no duplicates or gaps', async () => {
-  const days = ['2026-10-10', '2026-10-11', '2026-10-12', '2026-10-13', '2026-10-14'];
-  for (const d of days) await logDay(d);
+/** [n] consecutive submitted days for [user] ending 2026-10-31, inserted directly (fast), oldest first. */
+const seedDays = async (n, user = member) => {
+  const days = Array.from({ length: n }, (_, i) => {
+    const d = new Date(Date.UTC(2026, 9, 31) - (n - 1 - i) * 86_400_000);
+    return d.toISOString().slice(0, 10);
+  });
+  const zero = { calories: 0, fat: 0, carbs: 0, protein: 0 };
+  await FoodLog.insertMany(days.map((logDate) => ({
+    clientId: user._id, logDate, timezone: 'Asia/Kolkata', consumed: zero, submittedAt: new Date(), meals: [],
+  })));
+  return days;
+};
+
+test('pages of 25 by date, cursor to the end, no duplicates or gaps', async () => {
+  const days = await seedDays(60);
+  await seedDays(30, other);
 
   const seen = [];
+  const sizes = [];
+  let cursor = null;
+  do {
+    const res = await history(cursor ? `?cursor=${cursor}` : '');
+    assert.equal(res.status, 200);
+    seen.push(...res.body.data.items.map((i) => i.date));
+    sizes.push(res.body.data.items.length);
+    cursor = res.body.data.nextCursor;
+  } while (cursor && sizes.length < 10);
+  assert.deepEqual(sizes, [25, 25, 10]);
+  assert.deepEqual(seen, [...days].reverse(), 'every day once, newest first, only the member\'s');
+});
+
+test('page size is always 25: default, and an oversized limit clamped (not refused)', async () => {
+  await seedDays(30);
+  for (const qs of ['', '?limit=999', '?limit=60', '?limit=5']) {
+    const res = await history(qs);
+    assert.equal(res.status, 200, qs);
+    assert.equal(res.body.data.items.length, 25, qs);
+    assert.equal(res.body.data.nextCursor, res.body.data.items[24].date, qs);
+  }
+});
+
+test('exactly 25 days: one full page, no cursor', async () => {
+  await seedDays(25);
+  const res = await history();
+  assert.equal(res.body.data.items.length, 25);
+  assert.equal(res.body.data.nextCursor, null);
+});
+
+test('a large history (400 days) walks in pages of <= 25 and the union is every day', async () => {
+  const days = await seedDays(400);
+  const seen = new Set();
   let cursor = null;
   let pages = 0;
+  const started = performance.now();
   do {
-    const res = await history(`?limit=2${cursor ? `&cursor=${cursor}` : ''}`);
-    seen.push(...res.body.data.items.map((i) => i.date));
-    cursor = res.body.data.nextCursor;
+    const { items, nextCursor } = (await history(cursor ? `?cursor=${cursor}` : '')).body.data;
+    assert.ok(items.length <= 25);
+    for (const i of items) {
+      assert.ok(!seen.has(i.date), `duplicate ${i.date}`);
+      seen.add(i.date);
+    }
+    cursor = nextCursor;
     pages += 1;
-  } while (cursor && pages < 10);
-  assert.deepEqual(seen, [...days].reverse());
-  assert.equal(pages, 3);
+  } while (cursor && pages < 100);
+  console.log(`food-log history walk: 400 days in ${pages} pages, ${(performance.now() - started).toFixed(1)} ms`);
+  assert.equal(pages, 16);
+  assert.deepEqual([...seen].sort(), [...days].sort());
+});
+
+test('meal and food counts come from the stored arrays (foods, or legacy entries) without the meals', async () => {
+  const zero = { calories: 0, fat: 0, carbs: 0, protein: 0 };
+  const entry = (n) => ({ entryId: `e${n}`, foodId: rice._id, qty: 100, portion: 100, servingUnit: 'Grams', calories: 1, fat: 0, carbs: 0, protein: 0 });
+  await FoodLog.insertMany([{
+    clientId: member._id, logDate: '2026-10-20', timezone: 'Asia/Kolkata', consumed: zero, submittedAt: new Date(),
+    meals: [{ meal: 1, foods: [entry(1), entry(2)] }, { meal: 2, foods: [entry(3)] }, { meal: 3, foods: [] }],
+  }]);
+  // A log saved before the foods/entries rename: its meal holds `entries`.
+  await FoodLog.collection.insertOne({
+    clientId: member._id, logDate: '2026-10-19', timezone: 'Asia/Kolkata', consumed: zero, submittedAt: new Date(),
+    status: 'open', meals: [{ meal: 1, entries: [entry(4), entry(5), entry(6)] }],
+  });
+  const items = (await history()).body.data.items;
+  assert.deepEqual(items.map((i) => [i.date, i.mealsLogged, i.foodsLogged]), [['2026-10-20', 2, 3], ['2026-10-19', 1, 3]]);
 });
 
 test('a date range is a week for the Weekly Consistency card', async () => {
@@ -182,6 +250,6 @@ test('bad dates and limits are a 400', async () => {
     assert.equal(res.body.error.code, 'VALIDATION_ERROR');
   }
   assert.equal((await dayRead('2026-02-30')).status, 400);
-  // An over-large limit is capped, not refused.
+  // An over-large limit is clamped to 25, not refused.
   assert.equal((await history('?limit=999')).status, 200);
 });

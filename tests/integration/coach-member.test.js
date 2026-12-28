@@ -127,18 +127,21 @@ test('inactive coaches and coaches with inactive accounts are never listed or se
   }
 });
 
-test('the list is paginated server-side, newest first', async () => {
+test('the list is paginated server-side, newest first, 25 a page', async () => {
   const base = Date.now();
-  for (let i = 0; i < 5; i += 1) {
+  for (let i = 0; i < 27; i += 1) {
     await seedCoach({ name: `Coach ${i}`, createdAt: new Date(base + i * 1000) });
   }
 
+  // A smaller requested size is not honoured any more: every page is 25.
   const page1 = await server.request('GET', '/api/coaches?page=1&pageSize=2', { token: memberToken });
-  const page3 = await server.request('GET', '/api/coaches?page=3&pageSize=2', { token: memberToken });
+  const page2 = await server.request('GET', '/api/coaches?page=2&pageSize=2', { token: memberToken });
 
-  assert.deepEqual(page1.body.data.coaches.map((c) => c.user.name), ['Coach 4', 'Coach 3']);
-  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 2, total: 5, totalPages: 3 });
-  assert.deepEqual(page3.body.data.coaches.map((c) => c.user.name), ['Coach 0']);
+  assert.deepEqual(page1.body.data.coaches.slice(0, 2).map((c) => c.user.name), ['Coach 26', 'Coach 25']);
+  assert.equal(page1.body.data.coaches.length, 25);
+  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 25, total: 27, totalPages: 2, hasMore: true });
+  assert.deepEqual(page2.body.data.coaches.map((c) => c.user.name), ['Coach 1', 'Coach 0']);
+  assert.equal(page2.body.data.pagination.hasMore, false);
 
   const bad = await server.request('GET', '/api/coaches?page=0', { token: memberToken });
   assert.equal(bad.status, 400);

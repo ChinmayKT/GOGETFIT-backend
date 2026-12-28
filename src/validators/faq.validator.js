@@ -35,12 +35,18 @@ export const validateUpdateFaq = (body = {}) => {
   return patch;
 };
 
-/** ?search= - optional, at most 100 characters. */
+/**
+ * ?search&page - search optional, at most 100 characters. page is passed on
+ * as sent: pageParams reads it leniently (bad -> 1). Any pageSize is ignored:
+ * every page is 25.
+ */
 export const validateFaqSearchQuery = (query = {}) => {
   const raw = query.search;
-  if (raw === undefined) return { search: '' };
-  if (typeof raw !== 'string') fail('search must be a string');
-  const search = raw.trim();
-  if (search.length > 100) fail('search must be at most 100 characters');
-  return { search };
+  let search = '';
+  if (raw !== undefined) {
+    if (typeof raw !== 'string') fail('search must be a string');
+    search = raw.trim();
+    if (search.length > 100) fail('search must be at most 100 characters');
+  }
+  return { search, page: query.page };
 };

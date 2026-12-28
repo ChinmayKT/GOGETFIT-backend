@@ -1,6 +1,7 @@
 import { headerPlatformOf } from '../services/app-activity.service.js';
 import { revokeCurrentSession, upgradeLegacySession } from '../services/auth-session.service.js';
 import { requestOtp, verifyOtpAndLogin } from '../services/auth.service.js';
+import { noteLoginTimezone } from '../services/user-timezone.service.js';
 import { validateRequestOtp, validateVerifyOtp } from '../validators/auth.validator.js';
 
 export const postRequestOtp = async (req, res, next) => {
@@ -32,6 +33,12 @@ export const postVerifyOtp = async (req, res, next) => {
   try {
     const { phone, otp, countryIso, platform } = validateVerifyOtp(req.body);
     const result = await verifyOtpAndLogin(phone, otp, countryIso, { userAgent: req.get('user-agent'), platform });
+    // The device's zone (X-Timezone) for the account just signed in - a new
+    // member's first request sets it. Never fails the login.
+    const tzUpdate = await noteLoginTimezone(result.user?.id ?? result.user?._id, req);
+    // The user JSON was built before the zone was saved: a first report that
+    // applied at once must show in this very response, not the IST default.
+    if (tzUpdate?.$set?.timezone && result.user) result.user.timezone = tzUpdate.$set.timezone;
 
     res.status(result.isNewUser ? 201 : 200).json({
       success: true,

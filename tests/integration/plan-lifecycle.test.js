@@ -246,14 +246,16 @@ test('Start needs both an active diet plan and an active workout plan for THIS e
 });
 
 test('Start is refused when already started, and for a plan without a duration', async () => {
-  await ready();
-  await startPlanForCoach(coachUser._id, enrollment._id, { now: CLICK });
-  await assert.rejects(startPlanForCoach(coachUser._id, enrollment._id, { now: CLICK }), (e) => e.code === 'PLAN_ALREADY_STARTED');
-
+  // No duration: checked while the member has no live plan (a live plan
+  // would refuse it as queued first).
   const noWeeks = await GogetfitPlan.create({ name: 'X', planType: 'Enrollment', coachLevel: 'LEVEL 1', durationWeeks: 0, personsAllowed: 1, pricing: { basePrice: 1, reward: 0 } });
   const other = await enroll({ planId: noWeeks._id });
   await ready(other._id);
   await assert.rejects(startPlanForCoach(coachUser._id, other._id, { now: CLICK }), (e) => e.code === 'PLAN_DURATION_MISSING');
+
+  await ready();
+  await startPlanForCoach(coachUser._id, enrollment._id, { now: CLICK });
+  await assert.rejects(startPlanForCoach(coachUser._id, enrollment._id, { now: CLICK }), (e) => e.code === 'PLAN_ALREADY_STARTED');
 });
 
 test('over HTTP: only the enrollment\'s own coach can start it', async () => {
@@ -344,8 +346,8 @@ test('one plan at a time: B bought during A stays not started, never current, an
   // Start B while A runs - and at 23:59:59 on A's last day: 409, nothing written.
   const refused = (e) =>
     e.statusCode === 409 &&
-    e.code === 'ACTIVE_PLAN_EXISTS' &&
-    e.message === "The client's current plan is still active. You can start this plan only after the current plan expires." &&
+    e.code === 'PLAN_QUEUED' &&
+    e.message === 'This client is currently on an active plan. The queued plan can be started once the current plan expires.' &&
     e.details.currentPlanEndDate === '2027-02-10';
   const bBefore = await EnrolledClient.findById(b._id).lean();
   for (const at of ['2027-01-20T10:00:00', '2027-02-10T23:59:59.999']) {
@@ -391,14 +393,14 @@ test('B and C bought during A: both stay not started; either Start is refused du
   await ready(c._id);
   const during = ist('2027-01-20T10:00:00');
   for (const e of [b, c]) {
-    await assert.rejects(startPlanForCoach(coachUser._id, e._id, { now: during }), (err) => err.code === 'ACTIVE_PLAN_EXISTS');
+    await assert.rejects(startPlanForCoach(coachUser._id, e._id, { now: during }), (err) => err.code === 'PLAN_QUEUED');
   }
   assert.equal((await planAccessOf(member._id, during)).access.activeEnrollmentId, String(enrollment._id));
 
   const after = ist('2027-02-11T09:00:00');
   await startPlanForCoach(coachUser._id, c._id, { now: after }); // the coach's choice, not purchase order
   assert.equal((await EnrolledClient.findById(b._id).lean()).hasStarted, false, 'B still waits');
-  await assert.rejects(startPlanForCoach(coachUser._id, b._id, { now: after }), (err) => err.code === 'ACTIVE_PLAN_EXISTS');
+  await assert.rejects(startPlanForCoach(coachUser._id, b._id, { now: after }), (err) => err.code === 'PLAN_QUEUED');
   assert.equal((await planAccessOf(member._id, after)).access.activeEnrollmentId, String(c._id));
 });
 
@@ -419,7 +421,7 @@ test('concurrent Starts of two plans of one member: exactly one succeeds; other 
   ]);
   const mine = results.slice(0, 2);
   assert.equal(mine.filter((r) => r.status === 'fulfilled').length, 1, JSON.stringify(results.map((r) => r.reason?.code ?? r.status)));
-  assert.equal(mine.find((r) => r.status === 'rejected').reason.code, 'ACTIVE_PLAN_EXISTS');
+  assert.equal(mine.find((r) => r.status === 'rejected').reason.code, 'PLAN_QUEUED');
   assert.equal(results[2].status, 'fulfilled', 'another member starts regardless');
   assert.equal(await EnrolledClient.countDocuments({ userId: member._id, hasStarted: true }), 1);
   const loser = await EnrolledClient.findOne({ userId: member._id, hasStarted: false }).lean();
@@ -435,7 +437,7 @@ test('a repeated Start of the same plan never resets its dates', async () => {
   assert.deepEqual([doc.startedAt.toISOString(), doc.startDate.toISOString()], [first.startedAt, first.startDate]);
 });
 
-test('over HTTP: Start during an active plan is 409 ACTIVE_PLAN_EXISTS with the coach-facing message', async () => {
+test('over HTTP: Start during an active plan is 409 PLAN_QUEUED with the coach-facing message', async () => {
   await ready();
   await EnrolledClient.updateOne(
     { _id: enrollment._id },
@@ -445,8 +447,8 @@ test('over HTTP: Start during an active plan is 409 ACTIVE_PLAN_EXISTS with the 
   await ready(b._id);
   const res = await server.request('POST', `/api/coach/enrollments/${b._id}/start`, { token: tokenFor(coachUser) });
   assert.equal(res.status, 409);
-  assert.equal(res.body.error.code, 'ACTIVE_PLAN_EXISTS');
-  assert.equal(res.body.error.message, "The client's current plan is still active. You can start this plan only after the current plan expires.");
+  assert.equal(res.body.error.code, 'PLAN_QUEUED');
+  assert.equal(res.body.error.message, 'This client is currently on an active plan. The queued plan can be started once the current plan expires.');
   assert.equal(res.body.error.details.currentPlanEndDate, '2099-12-31');
   assert.equal((await EnrolledClient.findById(b._id).lean()).hasStarted, false);
 });

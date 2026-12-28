@@ -67,9 +67,8 @@ export const ERROR_CODES = {
   PLAN_ALREADY_STARTED: 'PLAN_ALREADY_STARTED',
   PLAN_NOT_READY: 'PLAN_NOT_READY',
   PLAN_DURATION_MISSING: 'PLAN_DURATION_MISSING',
-  PLAN_OVERLAP: 'PLAN_OVERLAP',
   // Coach Start while another plan of the client has not expired yet.
-  ACTIVE_PLAN_EXISTS: 'ACTIVE_PLAN_EXISTS',
+  PLAN_QUEUED: 'PLAN_QUEUED',
   // Coach Stop: the enrollment was stopped - for good (no restart, no second stop).
   PLAN_STOPPED: 'PLAN_STOPPED',
   // Coach Stop of an enrollment that is not the client's running plan

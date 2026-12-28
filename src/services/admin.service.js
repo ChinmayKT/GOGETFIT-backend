@@ -8,10 +8,9 @@ import { deriveFitnessFigures } from '../utils/fitness-calculations.js';
 import { validateFitnessProfile } from '../validators/profile.validator.js';
 import { matchAndAttachPlan } from './free-diet-plan-match.service.js';
 import { phoneDetailsOf } from './user.service.js';
+import { userTimezoneOf } from '../utils/user-timezone.js';
 import { traced } from '../logging/index.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * Allow-listed projection for the Admin Portal.
@@ -61,6 +60,11 @@ export const toAdminUser = (user, age) => ({
   profileCompleted: Boolean(user.profileCompleted),
   roles: Array.isArray(user.roles) ? user.roles : [],
   status: user.status ?? null,
+  // The IANA zone the member's day is judged in (Asia/Kolkata until the app
+  // reports one) and whether the device reported it ('device') or the
+  // default applies (null). Additive; shown as "Member Timezone" in the portal.
+  timezone: userTimezoneOf(user),
+  timezoneSource: user.timezoneSource ?? null,
   // Migration/debug aid: which legacy MariaDB row this account came from, if any.
   legacy: user.legacy?.userId != null
     ? { source: user.legacy.source ?? null, userId: user.legacy.userId }
@@ -115,9 +119,7 @@ export const buildUserFilter = ({ search, role, status } = {}) => {
  * ask the server to stream the whole collection into a browser.
  */
 export const listUsers = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.createdAt;
   const sortDir = params.sortDir === 'asc' ? 1 : -1;
@@ -126,8 +128,10 @@ export const listUsers = async (params = {}) => {
 
   const [docs, total] = await Promise.all([
     User.find(filter)
-      .sort({ [sortField]: sortDir })
-      .skip((page - 1) * pageSize)
+      // _id breaks ties (equal createdAt/name/status) so no row repeats or
+      // vanishes between pages.
+      .sort({ [sortField]: sortDir, _id: sortDir })
+      .skip(skip)
       .limit(pageSize)
       .lean({ getters: false }),
     User.countDocuments(filter),
@@ -139,10 +143,7 @@ export const listUsers = async (params = {}) => {
       // than written back: a list read must not mutate 435 documents.
       toAdminUser(doc, calculateAge(doc.profile?.dateOfBirth)),
     ),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 

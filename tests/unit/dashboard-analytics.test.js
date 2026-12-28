@@ -20,14 +20,14 @@ test('one client buying 3 plans is 1 client and 3 enrollments', () => {
   assert.equal(r.kpis.totalEnrollments, 3);
 });
 
-test('active plans follow the lifecycle: expired and future-starting plans are not active; each active plan counts', () => {
+test('active plans follow the lifecycle: Active from Start Plan (also while day 1 is ahead), Pending until then; expired are not active; each active plan counts', () => {
   const r = computeDashboardAnalytics({
     now,
     totalUsers: 0,
     signupsByMonth: {},
     enrollments: [
       enrollment('u1', started('2026-09-01', '2026-11-30')), // expired yesterday-ish -> completed
-      enrollment('u2', started('2026-12-04', '2027-02-25')), // starts tomorrow -> scheduled (pending)
+      enrollment('u2', started('2026-12-04', '2027-02-25')), // started by the coach, day 1 tomorrow -> scheduled (active)
       enrollment('u3', started('2026-11-01', '2027-01-24')), // active
       enrollment('u3', started('2026-12-01', '2027-02-23')), // second active plan of the same client
       enrollment('u4', started('2026-12-03', '2026-12-03')), // last day is today -> active (end inclusive)
@@ -35,8 +35,8 @@ test('active plans follow the lifecycle: expired and future-starting plans are n
       enrollment('u6', { ...started('2026-11-01', '2027-01-24'), stoppedAt: ist('2026-11-20') }), // stopped
     ],
   });
-  assert.equal(r.kpis.activePlans, 3);
-  assert.deepEqual(r.planStatus, { active: 3, pending: 2, completed: 1, stopped: 1 });
+  assert.equal(r.kpis.activePlans, 4);
+  assert.deepEqual(r.planStatus, { active: 4, pending: 1, completed: 1, stopped: 1 });
 });
 
 test('revenue counts successful payments only, in INR, by payment month', () => {

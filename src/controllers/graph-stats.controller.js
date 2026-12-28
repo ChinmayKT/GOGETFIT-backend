@@ -19,10 +19,10 @@ const handle = (fn) => async (req, res, next) => {
 };
 
 /** GET /api/users/me/graph-stats/daily */
-export const getMyDailyGraphStats = handle((req) => getDailyGraphStats(req.user._id));
+export const getMyDailyGraphStats = handle((req) => getDailyGraphStats(req.user._id, { timezone: req.timezone }));
 
 /** GET /api/users/me/graph-stats/weekly */
-export const getMyWeeklyGraphStats = handle((req) => getWeeklyGraphStats(req.user._id));
+export const getMyWeeklyGraphStats = handle((req) => getWeeklyGraphStats(req.user._id, { timezone: req.timezone }));
 
 /** GET /api/coach/clients/:userId/graph-stats/daily */
 export const getCoachClientDailyGraphStats = handle((req) => getDailyGraphStatsForCoach(req.user._id, req.params.userId));

@@ -595,10 +595,11 @@ test('20. the list paginates and caps the page size', async () => {
     token: adminToken,
   });
 
-  assert.equal(first.body.data.plans.length, 5);
-  assert.equal(first.body.data.pagination.totalPages, 3);
-  assert.equal(third.body.data.plans.length, 2);
-  assert.equal(capped.body.data.pagination.pageSize, 100, 'pageSize is clamped, never unbounded');
+  // Every page is 25 whatever is asked: 12 plans are one page.
+  assert.equal(first.body.data.plans.length, 12);
+  assert.equal(first.body.data.pagination.totalPages, 1);
+  assert.equal(third.body.data.plans.length, 0);
+  assert.equal(capped.body.data.pagination.pageSize, 25, 'pageSize is clamped to 25, never unbounded');
 });
 
 test('21. the list filters by diet type and searches by range or diet type', async () => {

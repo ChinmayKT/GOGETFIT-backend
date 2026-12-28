@@ -15,6 +15,7 @@ import {
 } from '../constants/body-metrics-definition.js';
 import { assertValidImage } from '../utils/image.js';
 import { assertValidVideo } from '../utils/video.js';
+import { storageDayOf } from '../utils/user-timezone.js';
 import { ERROR_CODES, AppError, conflict, notFound } from '../utils/errors.js';
 import { validateBodyMetricsSave, validateMediaSlot } from '../validators/body-metrics.validator.js';
 import { profileSnapshot } from './daily-update.service.js';
@@ -72,7 +73,7 @@ export const toBodyMetrics = (doc) => {
       video: mediaRef(doc.video),
     },
     ...(enrollment
-      ? { enrollment: { id: String(enrollment._id), enrollDate: iso(enrollment.enrollDate), startDate: iso(enrollment.startDate), endDate: iso(enrollment.endDate) } }
+      ? { enrollment: { id: String(enrollment._id), enrollDate: iso(enrollment.enrollDate), startDate: iso(enrollment.startDate), endDate: iso(enrollment.endDate), startDay: storageDayOf(enrollment.startDate), endDay: storageDayOf(enrollment.endDate) } }
       : {}),
     ...(plan ? { plan: { id: String(plan._id), name: plan.name ?? null, planType: plan.planType ?? null, durationWeeks: plan.durationWeeks ?? null } } : {}),
     ...(coach ? { coach: { id: String(coach._id), name: coachUser?.profile?.name ?? null, level: coach.profile?.level ?? null } } : {}),

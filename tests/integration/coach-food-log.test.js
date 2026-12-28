@@ -86,10 +86,21 @@ test('the client\'s submitted days, newest first - theirs only', async () => {
   assert.equal(res.status, 200, JSON.stringify(res.body));
   assert.deepEqual(res.body.data.items.map((i) => i.date), ['2026-10-17', '2026-10-14']);
   assert.equal(res.body.data.items[0].consumed.calories, 226);
-  // Paging and ranges work as for the member.
+  // Paging works as for the member: 25 a page (a smaller or larger limit is
+  // still 25), the cursor continues - and never reaches another member's days.
+  const zero = { calories: 0, fat: 0, carbs: 0, protein: 0 };
+  const september = Array.from({ length: 30 }, (_, i) => `2026-09-${String(i + 1).padStart(2, '0')}`);
+  await FoodLog.insertMany(september.map((logDate) => ({ clientId: member._id, logDate, timezone: 'Asia/Kolkata', consumed: zero, submittedAt: new Date() })));
+  await FoodLog.insertMany(september.map((logDate) => ({ clientId: other._id, logDate, timezone: 'Asia/Kolkata', consumed: zero, submittedAt: new Date() })));
   const page = await history(enrollment._id, '?limit=1');
-  assert.deepEqual(page.body.data.items.map((i) => i.date), ['2026-10-17']);
-  assert.equal(page.body.data.nextCursor, '2026-10-17');
+  assert.equal(page.body.data.items.length, 25);
+  assert.equal(page.body.data.nextCursor, page.body.data.items[24].date);
+  const rest = await history(enrollment._id, `?limit=999&cursor=${page.body.data.nextCursor}`);
+  assert.equal(rest.body.data.nextCursor, null);
+  const all = [...page.body.data.items, ...rest.body.data.items].map((i) => i.date);
+  assert.deepEqual(all, ['2026-10-17', '2026-10-14', ...[...september].reverse()]);
+  // Someone else's enrollment stays refused, cursor or not.
+  assert.equal((await history(otherEnrollment._id, `?cursor=${page.body.data.nextCursor}`)).status, 404);
 });
 
 test('one day in full, as stored - and reading writes nothing', async () => {

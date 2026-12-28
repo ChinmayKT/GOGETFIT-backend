@@ -1,28 +1,35 @@
-import env from '../config/env.js';
 import DailyUpdate, { DAILY_UPDATE_DAILY_SUBMISSIONS } from '../models/daily-update.model.js';
 import FoodLog from '../models/food-log.model.js';
 import Questionnaire from '../models/questionnaire.model.js';
 import User from '../models/user.model.js';
 import { calculateAge } from '../utils/age.js';
-import { businessDayOf, isCalendarDay } from '../utils/business-date.js';
+import { isCalendarDay } from '../utils/business-date.js';
 import { ERROR_CODES, badRequest, conflict, notFound, tooManyRequests } from '../utils/errors.js';
+import { PAGE_SIZE } from '../utils/pagination.js';
 import { questionnaireHeightCm } from '../utils/height.js';
+import { userTimezoneOf } from '../utils/user-timezone.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
+import { memberDailyDayOf } from './member-day.service.js';
 import { planAccessOf, planNotActive } from './plan-lifecycle.service.js';
 import { rewardDailyUpdateSafely } from './rewards.service.js';
 import { CALORIE_OUT_PARTS } from '../validators/daily-update.validator.js';
 import { traced } from '../logging/index.js';
 
 /**
- * Daily Update (Journey Module 6): one record per member per business day,
+ * Daily Update (Journey Module 6): one record per member per member day,
  * overwritten by each later submission that day. The member is always the
  * token's; a coach reads a client only through one of their own enrollments.
+ *
+ * The day is the server's: the member's today in their governing zone, never
+ * before a day they already used (memberDailyDayOf - the same day Intake
+ * saves to). The literal `today` in the path asks for exactly that; an
+ * explicit date is accepted only when it equals it (docs/timezone.md).
  */
 
-const DUPLICATE_KEY = 11000;
-const HISTORY_DEFAULT_LIMIT = 30;
-const HISTORY_MAX_LIMIT = 90;
+/** The path's literal alias for "the member's day, as the server resolves it". */
+export const TODAY_ALIAS = 'today';
 
+const DUPLICATE_KEY = 11000;
 /** A day's submissions so far, out of the daily limit (0 used with none saved). */
 const submissionsOf = (doc) => {
   const used = Math.min(doc?.submissionCount ?? 0, DAILY_UPDATE_DAILY_SUBMISSIONS);
@@ -43,6 +50,12 @@ const findUser = async (userId) => {
 
 const assertDay = (day, label = 'date') => {
   if (!isCalendarDay(day)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a valid YYYY-MM-DD day`);
+};
+
+/** The member's zone ([timeZone] when the request resolved it) and their Daily Update day at [now]. */
+const dayContext = async (user, now, timeZone) => {
+  const tz = timeZone ?? userTimezoneOf(user, now);
+  return { tz, today: await memberDailyDayOf(user._id, now, tz) };
 };
 
 const nutrients = (n) =>
@@ -116,14 +129,18 @@ const toView = (doc) =>
     updatedAt: doc.updatedAt ? new Date(doc.updatedAt).toISOString() : null,
   };
 
-/** Member read: [date]'s saved Daily Update (default today), or null. */
-export const getDailyUpdateForDay = async (userId, { date, now = new Date() } = {}) => {
-  const today = businessDayOf(now);
-  const day = date ?? today;
-  assertDay(day);
+/**
+ * Member read: [date]'s saved Daily Update (default, or `today`: the member's
+ * day), or null. `today` / `timezone`: the member's day and governing zone.
+ */
+export const getDailyUpdateForDay = async (userId, { date, now = new Date(), timezone } = {}) => {
+  const alias = date === undefined || date === TODAY_ALIAS;
+  if (!alias) assertDay(date);
   const user = await findUser(userId);
+  const { tz, today } = await dayContext(user, now, timezone);
+  const day = alias ? today : date;
   const doc = await DailyUpdate.findOne({ clientId: user._id, date: day }).lean();
-  return { date: day, today, timezone: env.businessTimezone, dailyUpdate: toView(doc), submissions: submissionsOf(doc) };
+  return { date: day, today, timezone: tz, dailyUpdate: toView(doc), submissions: submissionsOf(doc) };
 };
 
 /**
@@ -141,16 +158,18 @@ export const getDailyUpdateForDay = async (userId, { date, now = new Date() } = 
  * Calorie In is read from the day's food log here, never taken from the app;
  * the Calorie Out total and the energy balance are summed here from the parts.
  */
-const submitDailyUpdateImpl = async (userId, date, input, { now = new Date() } = {}) => {
-  assertDay(date);
+const submitDailyUpdateImpl = async (userId, requested, input, { now = new Date(), timezone } = {}) => {
+  if (requested !== TODAY_ALIAS) assertDay(requested);
   const user = await findUser(userId);
-  const today = businessDayOf(now);
-  if (date !== today) {
-    throw conflict(ERROR_CODES.DAILY_UPDATE_DAY_CLOSED, 'Only today\'s Daily Update can be submitted');
+  const { tz, today } = await dayContext(user, now, timezone);
+  // `today` resolves on the server; an explicit date must be that same day.
+  if (requested !== TODAY_ALIAS && requested !== today) {
+    throw conflict(ERROR_CODES.DAILY_UPDATE_DAY_CLOSED, 'Only today\'s Daily Update can be submitted', { today });
   }
-  // The plan authorizing today (the shared lifecycle rule); its enrollment,
-  // coach and plan are the record's - never the body's.
-  const { enrollment } = await planAccessOf(user._id, now);
+  const date = today;
+  // The plan authorizing today (the shared lifecycle rule, the member's
+  // zone); its enrollment, coach and plan are the record's - never the body's.
+  const { enrollment } = await planAccessOf(user._id, now, tz);
   if (!enrollment) throw planNotActive('Daily Update is available only during an active coaching plan.');
 
   const existing = await DailyUpdate.findOne({ clientId: user._id, date }).lean();
@@ -159,10 +178,10 @@ const submitDailyUpdateImpl = async (userId, date, input, { now = new Date() } =
   const result = async (doc) => ({
     date,
     today,
-    timezone: env.businessTimezone,
+    timezone: tz,
     dailyUpdate: toView(doc),
     submissions: submissionsOf(doc),
-    rewards: await rewardDailyUpdateSafely({ userId: user._id, dailyUpdateId: doc._id, date, now }),
+    rewards: await rewardDailyUpdateSafely({ userId: user._id, dailyUpdateId: doc._id, date, now, timezone: tz }),
   });
   const id = input.submissionId ?? null;
   // A retry of the submission already saved (its response was lost): the
@@ -185,7 +204,7 @@ const submitDailyUpdateImpl = async (userId, date, input, { now = new Date() } =
   const ids = { enrollmentId: enrollment._id, coachId: enrollment.coachId ?? null, planId: enrollment.planId ?? null };
 
   const set = {
-    timezone: env.businessTimezone,
+    timezone: tz,
     ...ids,
     profile: await profileSnapshot(user, ids.enrollmentId),
     activity: { weightKg: input.weightKg, workoutMinutes: input.workoutMinutes, steps: input.steps },
@@ -244,14 +263,13 @@ const toHistoryItem = (doc) => ({
  * Member read: the days with a saved Daily Update, newest first; [cursor]
  * (the nextCursor of the previous page, a date) continues it.
  */
-export const getDailyUpdateHistory = async (userId, { limit, cursor, now = new Date() } = {}) => {
+export const getDailyUpdateHistory = async (userId, { limit, cursor, now = new Date(), timezone } = {}) => {
   if (cursor !== undefined) assertDay(cursor, 'cursor');
-  let size = HISTORY_DEFAULT_LIMIT;
-  if (limit !== undefined) {
-    size = Number.parseInt(limit, 10);
-    if (!Number.isInteger(size) || size < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
-    size = Math.min(size, HISTORY_MAX_LIMIT);
+  // Always PAGE_SIZE; a malformed limit is still a 400, a larger one is clamped.
+  if (limit !== undefined && !(Number.parseInt(limit, 10) >= 1)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
   }
+  const size = PAGE_SIZE;
   const user = await findUser(userId);
   const docs = await DailyUpdate.find(
     { clientId: user._id, ...(cursor ? { date: { $lt: cursor } } : {}) },
@@ -261,9 +279,10 @@ export const getDailyUpdateHistory = async (userId, { limit, cursor, now = new D
     .limit(size + 1)
     .lean();
   const page = docs.slice(0, size);
+  const { tz, today } = await dayContext(user, now, timezone);
   return {
-    timezone: env.businessTimezone,
-    today: businessDayOf(now),
+    timezone: tz,
+    today,
     items: page.map(toHistoryItem),
     nextCursor: docs.length > size ? page[page.length - 1].date : null,
   };

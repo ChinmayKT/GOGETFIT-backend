@@ -85,7 +85,9 @@ import {
   getAdminAmbassadorActivity,
   getAdminAmbassadorAnalytics,
   getAdminAmbassadorPayouts,
+  getAdminAmbassadorReferralPlans,
   getAdminAmbassadorReferrals,
+  getAdminAmbassadorSummary,
   getAdminAmbassadors,
   getAdminReferral,
   patchAdminAmbassadorCommission,
@@ -133,7 +135,18 @@ import {
   postAdminEnrollmentDietPlan,
 } from '../controllers/diet-plan.controller.js';
 import { requireAuth, requireRole } from '../middleware/auth.middleware.js';
-import { shareAnalyticsDataset } from '../services/share-event.service.js';
+import { ERROR_CODES, notFound } from '../utils/errors.js';
+import {
+  listShareContents,
+  listShareUsers,
+  parseShareContentKey,
+  shareAnalyticsSummary,
+  shareContentDetail,
+  shareUserDetail,
+  validateShareContentsQuery,
+  validateShareQuery,
+  validateShareUsersQuery,
+} from '../services/share-event.service.js';
 import adminTalksRoutes from './admin-talks.routes.js';
 import { rawBannerMediaBody, rawCertificateBody, rawImageBody, rawVideoBody } from '../middleware/upload.middleware.js';
 
@@ -331,9 +344,11 @@ router.delete('/quotes/:id', removeQuote);
 // Brand Ambassadors: profiles, full referral transactions, commission ledger,
 // audit trail. Admin-only like everything here; ambassadors see aggregates only.
 router.get('/ambassadors', getAdminAmbassadors);
+router.get('/ambassadors/summary', getAdminAmbassadorSummary);
 router.get('/ambassadors/:id', getAdminAmbassador);
 router.patch('/ambassadors/:id/status', patchAdminAmbassadorStatus);
 router.get('/ambassadors/:id/referrals', getAdminAmbassadorReferrals);
+router.get('/ambassadors/:id/referral-plans', getAdminAmbassadorReferralPlans);
 router.patch('/ambassadors/:id/commission', patchAdminAmbassadorCommission);
 router.get('/ambassadors/:id/payouts', getAdminAmbassadorPayouts);
 router.post('/ambassadors/:id/payouts', postAdminAmbassadorPayout);
@@ -349,13 +364,21 @@ router.get('/app-analytics', async (_req, res, next) => {
     next(error);
   }
 });
-// Share Analytics: every share event with its members and content (read-only).
-router.get('/share-analytics', async (_req, res, next) => {
+// Share Analytics (read-only): headline figures for a period, the ranked
+// members and content 25 per page, and one member's or item's detail.
+const shareRoute = (load) => async (req, res, next) => {
   try {
-    res.json({ success: true, data: await shareAnalyticsDataset() });
+    const data = await load(req);
+    if (data === null) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'Member not found');
+    res.json({ success: true, data });
   } catch (error) {
     next(error);
   }
-});
+};
+router.get('/share-analytics', shareRoute((req) => shareAnalyticsSummary(validateShareQuery(req.query))));
+router.get('/share-analytics/users', shareRoute((req) => listShareUsers(validateShareUsersQuery(req.query))));
+router.get('/share-analytics/users/:id', shareRoute((req) => shareUserDetail({ ...validateShareQuery(req.query), page: req.query.page }, req.params.id)));
+router.get('/share-analytics/contents', shareRoute((req) => listShareContents(validateShareContentsQuery(req.query))));
+router.get('/share-analytics/contents/:key', shareRoute((req) => shareContentDetail(validateShareQuery(req.query), parseShareContentKey(req.params.key))));
 
 export default router;

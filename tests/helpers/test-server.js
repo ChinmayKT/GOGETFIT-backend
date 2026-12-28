@@ -46,10 +46,29 @@ import {
  */
 export const TEST_DB_NAME = process.env.TEST_DB_NAME || 'gogetfit_test';
 
+/** Clusters integration tests may connect to (extend via TEST_DB_ALLOWED_HOSTS, comma-separated). */
+export const TEST_DB_ALLOWED_HOSTS = [
+  'gogetfit-dev.qpq15dg.mongodb.net',
+  ...(process.env.TEST_DB_ALLOWED_HOSTS || '').split(',').map((h) => h.trim().toLowerCase()).filter(Boolean),
+];
+
+/** Host of a mongodb:// or mongodb+srv:// URI, without credentials, port or path. */
+export const testDbHostOf = (uri) => {
+  const match = /^mongodb(?:\+srv)?:\/\/(?:[^@/]*@)?([^/:?,]+)/i.exec(String(uri || ''));
+  return match ? match[1].toLowerCase() : '';
+};
+
 export const connectTestDb = async () => {
   if (!process.env.MONGODB_URI) throw new Error('MONGODB_URI is required to run integration tests');
   // An override must still name a test database - never the real one.
-  if (!TEST_DB_NAME.endsWith('_test')) throw new Error(`Refusing to use non-test database "${TEST_DB_NAME}"`);
+  // (A private per-run suffix such as gogetfit_test_a1 is allowed, for parallel runs.)
+  if (!/_test(_[a-z0-9]+)?$/.test(TEST_DB_NAME)) throw new Error(`Refusing to use non-test database "${TEST_DB_NAME}"`);
+  // And only on the development cluster: production runs on a server-local
+  // mongod, so a loopback or any other host is refused unless named on purpose.
+  const host = testDbHostOf(process.env.MONGODB_URI);
+  if (!TEST_DB_ALLOWED_HOSTS.includes(host)) {
+    throw new Error(`Refusing to run tests against host "${host}" - allowed: ${TEST_DB_ALLOWED_HOSTS.join(', ')}`);
+  }
 
   await mongoose.connect(process.env.MONGODB_URI, { dbName: TEST_DB_NAME });
 

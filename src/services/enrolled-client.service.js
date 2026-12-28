@@ -9,13 +9,10 @@ import User from '../models/user.model.js';
 import { now as clockNow } from '../utils/clock.js';
 import { getCouponStatus } from '../utils/coupon-status.js';
 import { ERROR_CODES, badRequest, notFound } from '../utils/errors.js';
-import { businessDayOf } from '../utils/business-date.js';
+import { storageDayOf, userTimezoneOf } from '../utils/user-timezone.js';
 import { consumeSlots, prepareBooking, seatsForPlan } from './coach-capacity.service.js';
-import { assertNoOverlappingPlan, ensureMemberLock, lockMemberPlans } from './plan-lifecycle.service.js';
 import { traced } from '../logging/index.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 export const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -54,6 +51,10 @@ export const LOOKUP_STAGES = [
             'phone.normalized': 1,
             'legacy.userId': 1,
             roles: 1,
+            // The member's zone, for the client's "Member Timezone" (userTimezoneOf).
+            timezone: 1,
+            timezoneSource: 1,
+            timezonePending: 1,
           },
         },
       ],
@@ -133,6 +134,9 @@ export const toListRow = (doc, now = new Date()) => ({
         /** The member's own photo URL, or null (the portal falls back to initials). */
         profilePicture: doc.user.profile?.profilePicture ?? null,
         legacyUserId: doc.user.legacy?.userId ?? null,
+        /** The member's governing IANA zone (Asia/Kolkata until the app reports one). */
+        timezone: userTimezoneOf(doc.user, now),
+        timezoneSource: doc.user.timezoneSource ?? null,
       }
     : null,
   coach: doc.coach
@@ -171,6 +175,9 @@ export const toListRow = (doc, now = new Date()) => ({
   enrollDate: doc.enrollDate ? doc.enrollDate.toISOString() : null,
   startDate: doc.startDate ? doc.startDate.toISOString() : null,
   endDate: doc.endDate ? doc.endDate.toISOString() : null,
+  /** The plan days as yyyy-mm-dd (decoded from the IST-midnight storage). Prefer these to the instants. */
+  startDay: storageDayOf(doc.startDate),
+  endDay: storageDayOf(doc.endDate),
   /** When the coach stopped the plan (Stop Plan), else null; endDate stays the scheduled last day. */
   stoppedAt: doc.stoppedAt ? doc.stoppedAt.toISOString() : null,
   /** The user id of the coach who stopped it, else null. */
@@ -306,9 +313,7 @@ export const GROUP_BY_USER_STAGES = [
  * admin list showed.
  */
 export const listEnrolledClients = async (params = {}, now = new Date()) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.enrollDate;
   const sortDir = params.sortDir === 'asc' ? 1 : -1;
@@ -320,9 +325,9 @@ export const listEnrolledClients = async (params = {}, now = new Date()) => {
 
   if (term !== '') {
     const rx = new RegExp(escapeRegex(term), 'i');
-    // Transaction id is on the document, so it can be matched before the join;
-    // name and phone need the join, so the rest is matched after it.
-    pipeline.push(...LOOKUP_STAGES, {
+    // Name and phone live on the member, so only that join runs before the
+    // search; the full display join runs after paging, on 25 rows.
+    pipeline.push(LOOKUP_STAGES[0], { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } }, {
       $match: {
         $or: [
           { 'payment.transactionId': rx },
@@ -334,8 +339,6 @@ export const listEnrolledClients = async (params = {}, now = new Date()) => {
         ],
       },
     });
-  } else {
-    pipeline.push(...LOOKUP_STAGES);
   }
 
   // groupBy=user: one row per member (their current/latest enrollment), so
@@ -344,7 +347,9 @@ export const listEnrolledClients = async (params = {}, now = new Date()) => {
 
   pipeline.push({
     $facet: {
-      rows: [{ $sort: { [sortField]: sortDir, _id: 1 } }, { $skip: (page - 1) * pageSize }, { $limit: pageSize }],
+      // Every sortable field is on the enrollment itself, so the join waits
+      // until the page is cut.
+      rows: [{ $sort: { [sortField]: sortDir, _id: 1 } }, { $skip: skip }, { $limit: pageSize }, ...LOOKUP_STAGES],
       total: [{ $count: 'count' }],
     },
   });
@@ -357,9 +362,7 @@ export const listEnrolledClients = async (params = {}, now = new Date()) => {
       doc.enrollmentCount === undefined ? toListRow(doc, now) : { ...toListRow(doc, now), enrollmentCount: doc.enrollmentCount },
     ),
     total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 
@@ -389,8 +392,10 @@ export const priceAfterCoupon = (basePrice, discountPercent = 0) => {
 /**
  * Creates one enrollment for an EXISTING user, recorded by an admin (cash, UPI,
  * bank transfer, ...). Everything the server can work out it works out itself:
- * the price comes from the plan, the discount from the coupon, hasStarted from
- * the start date, createdBy from the token. Nothing on the User, Coach, Plan or
+ * the price comes from the plan, the discount from the coupon, createdBy from
+ * the token. The enrollment is always created not started (Pending), with no
+ * start or end date: only the coach's Start Plan starts it and sets its dates
+ * (tomorrow in IST, plan weeks x 7 days inclusive). Nothing on the User, Coach, Plan or
  * Coupon is modified - in particular User.roles is left alone: an enrollment
  * document is what makes someone a client.
  *
@@ -405,16 +410,6 @@ export const priceAfterCoupon = (basePrice, discountPercent = 0) => {
 const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
   // Uses this month's capacity whatever the enroll date, which stays as entered.
   await prepareBooking(input.coachId, at);
-  // A dated (started) enrollment takes the member's plan lock below - its
-  // document created only for a member that exists (admin-only route, body
-  // already validated), so a bad user id leaves nothing behind. The
-  // transaction re-reads the user and refuses one that is gone or inactive.
-  // ponytail: a lock for a real member stays if a later check (plan, coach,
-  // coupon, overlap) refuses - it is that member's, reused by their next start.
-  if (input.startDate && input.endDate && mongoose.isValidObjectId(input.userId) && (await User.exists({ _id: input.userId }))) {
-    await ensureMemberLock(input.userId);
-  }
-
   const session = await mongoose.startSession();
   let createdId;
   let pricing;
@@ -451,14 +446,6 @@ const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
         }
       }
 
-      // One plan at a time: a started enrollment (dated) may not meet the
-      // days of another started plan of the member - checked under the
-      // member's lock, so a concurrent coach Start cannot slip in between.
-      if (input.startDate && input.endDate) {
-        await lockMemberPlans(user._id, session);
-        await assertNoOverlappingPlan(user._id, businessDayOf(input.startDate), businessDayOf(input.endDate), session);
-      }
-
       pricing = priceAfterCoupon(plan.pricing.basePrice, coupon?.discount?.value ?? 0);
 
       // Recording a purchase holds the plan's whole group, exactly as the
@@ -482,10 +469,10 @@ const createManualEnrollmentImpl = async (input, adminId, at = clockNow()) => {
             enrollDate: input.enrollDate,
             capacityAccountingMonth,
             capacitySeats,
-            startDate: input.startDate,
-            endDate: input.endDate,
-            // A plan is started once it has a start date - as the legacy start call did.
-            hasStarted: Boolean(input.startDate),
+            // Pending until the coach presses Start Plan, which sets the dates.
+            startDate: null,
+            endDate: null,
+            hasStarted: false,
             isDeleted: false,
             payment: {
               amount: input.payment.amount,

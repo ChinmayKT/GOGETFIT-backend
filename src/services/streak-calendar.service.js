@@ -1,7 +1,8 @@
-import env from '../config/env.js';
 import DailyUpdate from '../models/daily-update.model.js';
 import EnrolledClient, { enrollmentLifecycle } from '../models/enrolled-client.model.js';
-import { addCalendarDays, businessDayOf } from '../utils/business-date.js';
+import { addCalendarDays } from '../utils/business-date.js';
+import { storageDayOf, userToday } from '../utils/user-timezone.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
 
 /**
  * Streak Calendar: each plan the member has run (or has scheduled), with its
@@ -52,12 +53,15 @@ export const streaksOf = (done, { startDate, endDate, today }) => {
   return { currentStreak: current, longestStreak: longest };
 };
 
-/** One plan as the calendar shows it. */
-const planView = (enrollment, updates, today, now) => {
-  const lifecycle = enrollmentLifecycle(enrollment, now);
-  const startDate = businessDayOf(enrollment.startDate);
-  const scheduledEnd = businessDayOf(enrollment.endDate);
-  const stopDay = enrollment.stoppedAt ? businessDayOf(enrollment.stoppedAt) : null;
+/**
+ * One plan as the calendar shows it. Plan days as stored (storageDayOf);
+ * the lifecycle and the stop day on the member's own calendar ([timeZone]).
+ */
+const planView = (enrollment, updates, today, now, timeZone) => {
+  const lifecycle = enrollmentLifecycle(enrollment, now, timeZone);
+  const startDate = storageDayOf(enrollment.startDate);
+  const scheduledEnd = storageDayOf(enrollment.endDate);
+  const stopDay = enrollment.stoppedAt ? userToday(enrollment.stoppedAt, timeZone) : null;
   // A plan stopped early ends on the stop day (never before its first day).
   const endDate = stopDay && stopDay < scheduledEnd ? (stopDay < startDate ? startDate : stopDay) : scheduledEnd;
   const id = String(enrollment._id);
@@ -84,27 +88,38 @@ const planView = (enrollment, updates, today, now) => {
  * GET /api/users/me/streak-calendar: the member's plans with days, newest
  * first. `currentEnrollmentId` is the plan the calendar opens on - the
  * running one, else the next scheduled one, else the most recent ended one.
+ * `today` / `timezone`: the member's calendar day and governing zone
+ * ([timezone] from the request, else looked up). A read: no day-key floor.
  */
-export const getStreakCalendar = async (userId, { now = new Date() } = {}) => {
-  const today = businessDayOf(now);
+export const getStreakCalendar = async (userId, { now = new Date(), timezone } = {}) => {
+  const tz = timezone ?? (await timezoneOfUserId(userId, now));
+  const today = userToday(now, tz);
   const enrollments = (
     await EnrolledClient.find({ userId, isDeleted: { $ne: true }, startDate: { $ne: null }, endDate: { $ne: null } })
       .sort({ startDate: -1, _id: -1 })
       .populate({ path: 'planId', select: 'name' })
       .lean()
-  ).filter((e) => WITH_DAYS.has(enrollmentLifecycle(e, now)));
+  ).filter((e) => WITH_DAYS.has(enrollmentLifecycle(e, now, tz)));
 
+  // Only the days a plan can count: from the earliest plan's first day to
+  // today (served by the unique { clientId, date } index). Days outside every
+  // plan never reach planView, so this changes no answer - it only stops the
+  // read from growing with Daily Updates no plan can use.
+  const firstDay = enrollments.reduce((min, e) => {
+    const day = storageDayOf(e.startDate);
+    return min === null || day < min ? day : min;
+  }, null);
   const updates = enrollments.length
-    ? await DailyUpdate.find({ clientId: userId }, { date: 1, enrollmentId: 1 }).lean()
+    ? await DailyUpdate.find({ clientId: userId, date: { $gte: firstDay, $lte: today } }, { date: 1, enrollmentId: 1 }).lean()
     : [];
-  const plans = enrollments.map((e) => planView(e, updates, today, now));
+  const plans = enrollments.map((e) => planView(e, updates, today, now, tz));
   const current =
     plans.find((p) => p.status === 'active') ??
     [...plans].reverse().find((p) => p.status === 'scheduled') ??
     plans[0] ??
     null;
   return {
-    timezone: env.businessTimezone,
+    timezone: tz,
     today,
     currentEnrollmentId: current?.enrollmentId ?? null,
     plans,

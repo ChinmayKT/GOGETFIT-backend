@@ -340,7 +340,7 @@ test('the lock is per member', async () => {
 
 test('admin list: pagination, latest first, summary over all requests', async () => {
   const base = Date.now() - 10 * 60 * 1000;
-  for (let i = 0; i < 25; i += 1) {
+  for (let i = 0; i < 60; i += 1) {
     await seedRequest({
       requestedAt: new Date(base + i * 1000),
       customerName: `Member ${i}`,
@@ -350,25 +350,30 @@ test('admin list: pagination, latest first, summary over all requests', async ()
   const p1 = await adminGet('');
   assert.equal(p1.status, 200);
   const d = p1.body.data;
-  assert.equal(d.items.length, 20);
+  assert.equal(d.items.length, 25);
   assert.equal(d.page, 1);
-  assert.equal(d.pageSize, 20);
-  assert.equal(d.total, 25);
-  assert.equal(d.totalPages, 2);
-  assert.equal(d.items[0].customerName, 'Member 24');
-  assert.deepEqual(d.summary, { total: 25, notDone: 20, done: 5 });
+  assert.equal(d.pageSize, 25);
+  assert.equal(d.total, 60);
+  assert.equal(d.totalPages, 3);
+  assert.equal(d.hasMore, true);
+  assert.equal(d.items[0].customerName, 'Member 59');
+  assert.deepEqual(d.summary, { total: 60, notDone: 55, done: 5 });
 
+  // A smaller requested size is not honoured: every page holds 25.
   const p2 = await adminGet('?page=2&pageSize=10');
-  assert.equal(p2.body.data.items.length, 10);
-  assert.equal(p2.body.data.items[0].customerName, 'Member 14');
+  assert.equal(p2.body.data.items.length, 25);
+  assert.equal(p2.body.data.items[0].customerName, 'Member 34');
   assert.equal(p2.body.data.totalPages, 3);
+  const p3 = await adminGet('?page=3');
+  assert.equal(p3.body.data.items.length, 10);
+  assert.equal(p3.body.data.hasMore, false);
 
   // The summary ignores filters.
   const filtered = await adminGet('?status=DONE');
   assert.equal(filtered.body.data.total, 5);
-  assert.deepEqual(filtered.body.data.summary, { total: 25, notDone: 20, done: 5 });
+  assert.deepEqual(filtered.body.data.summary, { total: 60, notDone: 55, done: 5 });
 
-  assert.equal((await adminGet('?pageSize=1000')).body.data.pageSize, 100);
+  assert.equal((await adminGet('?pageSize=1000')).body.data.pageSize, 25);
   assert.equal((await adminGet('?page=0')).status, 400);
 });
 

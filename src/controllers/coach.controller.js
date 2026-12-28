@@ -52,6 +52,7 @@ export const getCoaches = async (req, res, next) => {
           pageSize: result.pageSize,
           total: result.total,
           totalPages: result.totalPages,
+          hasMore: result.hasMore,
         },
       },
     });
@@ -89,7 +90,8 @@ export const getCoachCapacityForAdmin = async (req, res, next) => {
 
 export const getCoachClientsForAdmin = async (req, res, next) => {
   try {
-    const result = await getCoachClients(req.params.id);
+    // 25 enrollments a page (?page=); any other size asked for is clamped.
+    const result = await getCoachClients(req.params.id, req.query);
     if (!result) throw coachNotFound();
     res.status(200).json({ success: true, data: result });
   } catch (error) {

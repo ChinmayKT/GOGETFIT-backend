@@ -87,7 +87,7 @@ test('active workouts, A-Z, with only what the picker shows', async () => {
   assert.equal(res.body.data.items[0].video, null);
   for (const k of ['createdBy', 'updatedBy', 'legacy', 'migration', 'status', 'storageKey']) assert.ok(!(k in squat), k);
   assert.equal(res.body.data.items[0].thumbnail, null);
-  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 30, total: 4, hasMore: false });
+  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 4, totalPages: 1, hasMore: false });
 });
 
 test('search: name and muscles, any case, trimmed, literal', async () => {
@@ -107,16 +107,25 @@ test('type filters, alone and with a search', async () => {
 });
 
 test('pages neither repeat nor skip; the total is of the matches', async () => {
+  // 26 more: 30 active, so 25 + 5 - a smaller asked-for size is still 25.
+  for (let i = 0; i < 26; i += 1) await workout({ name: `Zz ${String(i).padStart(2, '0')}`, type: 'Home' });
   const seen = [];
   for (let page = 1; page <= 2; page += 1) {
     const res = await list(`?pageSize=2&page=${page}`);
+    assert.equal(res.body.data.items.length, page === 1 ? 25 : 5);
     seen.push(...names(res));
-    assert.equal(res.body.data.pagination.total, 4);
+    assert.equal(res.body.data.pagination.total, 30);
     assert.equal(res.body.data.pagination.hasMore, page < 2);
   }
-  assert.deepEqual(seen, ['Arm Circles', 'Band Row', 'Bench Press', 'Squat']);
+  assert.equal(new Set(seen).size, 30);
+  assert.deepEqual(seen.slice(0, 4), ['Arm Circles', 'Band Row', 'Bench Press', 'Squat']);
   assert.equal((await list('?type=General&pageSize=1')).body.data.pagination.total, 2);
-  assert.equal((await list('?pageSize=999')).body.data.pagination.pageSize, 50, 'capped');
+  // A filter applies before paging: the one Home match of the originals is on page 1 of its filter.
+  assert.equal((await list('?type=Home&search=band')).body.data.items[0].name, 'Band Row');
+  const big = await list('?pageSize=999');
+  assert.equal(big.status, 200);
+  assert.equal(big.body.data.pagination.pageSize, 25, 'clamped to 25, not refused');
+  assert.equal(big.body.data.items.length, 25);
 });
 
 test('bad parameters are a 400', async () => {

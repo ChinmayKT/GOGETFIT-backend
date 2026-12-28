@@ -55,7 +55,7 @@ test('the import is re-runnable: the same rows twice make one quote each', async
   assert.equal(await Quote.countDocuments(), 2);
 });
 
-test('GET /api/quotes: public, every quote as { id, text } in legacy order', async () => {
+test('GET /api/quotes: public, ONE random quote as a one-item list of { id, text }', async () => {
   await loadQuotes(
     [
       { quote_id: 9, quote: 'If you are consistent, you are progressing.' },
@@ -63,13 +63,17 @@ test('GET /api/quotes: public, every quote as { id, text } in legacy order', asy
     ],
     { dryRun: false, source: 'gogetfit' },
   );
-  const res = await server.request('GET', '/api/quotes');
-  assert.equal(res.status, 200);
-  assert.deepEqual(
-    res.body.data.quotes.map((q) => q.text),
-    ['There is no success without hardwork.', 'If you are consistent, you are progressing.'],
-  );
-  assert.ok(res.body.data.quotes.every((q) => typeof q.id === 'string'));
+  const all = ['There is no success without hardwork.', 'If you are consistent, you are progressing.'];
+  const seen = new Set();
+  for (let i = 0; i < 20; i += 1) {
+    const res = await server.request('GET', '/api/quotes');
+    assert.equal(res.status, 200);
+    assert.equal(res.body.data.quotes.length, 1, 'never the whole collection');
+    assert.deepEqual(Object.keys(res.body.data.quotes[0]).sort(), ['id', 'text']);
+    assert.ok(all.includes(res.body.data.quotes[0].text));
+    seen.add(res.body.data.quotes[0].text);
+  }
+  assert.equal(seen.size, 2, 'random: both quotes come up over 20 draws');
 });
 
 test('GET /api/quotes with none yet: an empty list, not an error', async () => {

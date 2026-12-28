@@ -44,6 +44,15 @@ const day = (value, label) => {
   return value;
 };
 
+/**
+ * page / pageSize. A malformed value is a 400; a size above 25 is not an error -
+ * the service clamps every page to 25 (utils/pagination.js).
+ */
+export const validatePageQuery = (q = {}) => ({
+  page: positiveInt(q.page, 'page', 100000),
+  pageSize: positiveInt(q.pageSize, 'pageSize', Number.MAX_SAFE_INTEGER),
+});
+
 /** POST /ambassadors/register - nothing is accepted from the client. */
 export const validateRegister = (body) => {
   if (body !== undefined && body !== null && isPlainObject(body) && Object.keys(body).length > 0) {
@@ -58,8 +67,7 @@ export const validateAmbassadorListQuery = (q = {}) => ({
   joinedWithinDays: positiveInt(q.joinedWithinDays, 'joinedWithinDays', 3650),
   sortKey: optionalString(q.sortKey, 'sortKey', 40),
   sortDir: oneOf(q.sortDir, 'sortDir', ['asc', 'desc']),
-  page: positiveInt(q.page, 'page', 100000),
-  pageSize: positiveInt(q.pageSize, 'pageSize', 1000),
+  ...validatePageQuery(q),
 });
 
 export const validateReferralListQuery = (q = {}) => {
@@ -75,8 +83,7 @@ export const validateReferralListQuery = (q = {}) => {
     enrollmentStatus: oneOf(q.enrollmentStatus, 'enrollmentStatus', ENROLLMENT_STATUSES),
     from,
     to,
-    page: positiveInt(q.page, 'page', 100000),
-    pageSize: positiveInt(q.pageSize, 'pageSize', 1000),
+    ...validatePageQuery(q),
   };
 };
 

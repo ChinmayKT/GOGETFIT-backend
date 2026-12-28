@@ -8,6 +8,8 @@ import User from '../models/user.model.js';
 import { now as clockNow } from '../utils/clock.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { tryNormalizePhone } from '../utils/phone.js';
+import { storageDayOf } from '../utils/user-timezone.js';
+import { PAGE_SIZE } from '../utils/pagination.js';
 import { LOOKUP_STAGES, escapeRegex } from './enrolled-client.service.js';
 
 /**
@@ -26,8 +28,10 @@ import { LOOKUP_STAGES, escapeRegex } from './enrolled-client.service.js';
  */
 
 const SUCCESS_PAYMENT = 'Success';
-const SEARCH_LIMIT = 20;
-const CANDIDATE_LIMIT = 10;
+// Search pickers, not paged lists: one page of PAGE_SIZE, then `hasMore` asks
+// the admin to narrow the search.
+const SEARCH_LIMIT = PAGE_SIZE;
+const CANDIDATE_LIMIT = PAGE_SIZE;
 
 const notFoundPurchase = () => notFound(ERROR_CODES.GROUP_PURCHASE_NOT_FOUND, 'Group plan purchase not found');
 
@@ -93,6 +97,9 @@ const toGroupPurchase = (doc) => {
     enrollDate: iso(doc.enrollDate),
     startDate: iso(doc.startDate),
     endDate: iso(doc.endDate),
+    /** The plan days as yyyy-mm-dd (decoded from the IST-midnight storage). Prefer these to the instants. */
+    startDay: storageDayOf(doc.startDate),
+    endDay: storageDayOf(doc.endDate),
     totalMembers,
     assignedMembers,
     remaining,
@@ -113,7 +120,9 @@ export const searchGroupPurchases = async (search) => {
   const id = /^[a-f\d]{24}$/i.test(search) ? new mongoose.Types.ObjectId(search) : null;
   const docs = await EnrolledClient.aggregate([
     { $match: { ...GROUP_PURCHASE, stoppedAt: null, 'payment.status': SUCCESS_PAYMENT } },
-    ...LOOKUP_STAGES,
+    // Only the owner join is needed to search; the rest joins the cut page.
+    LOOKUP_STAGES[0],
+    { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
     {
       $match: {
         $or: [
@@ -127,6 +136,7 @@ export const searchGroupPurchases = async (search) => {
     },
     { $sort: { enrollDate: -1, _id: -1 } },
     { $limit: SEARCH_LIMIT + 1 },
+    ...LOOKUP_STAGES,
     MEMBERS_STAGE,
   ]);
   return { groupPurchases: docs.slice(0, SEARCH_LIMIT).map(toGroupPurchase), hasMore: docs.length > SEARCH_LIMIT };

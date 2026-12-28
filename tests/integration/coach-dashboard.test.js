@@ -96,7 +96,7 @@ test('counts the signed-in coach\'s enrollments: total, active, pending; attenti
   assert.equal(res.status, 200, JSON.stringify(res.body));
   // Both active members started 10 days ago and never sent a Daily Update:
   // both are in Needs Attention (tests/integration/coach-needs-attention.test.js).
-  assert.deepEqual(res.body.data, { totalEnrollments: 4, activeClients: 2, pendingClients: 1, attention: 2, remainingMonthlySlots: null });
+  assert.deepEqual(res.body.data, { totalEnrollments: 4, activeClients: 2, pendingClients: 1, queuedClients: 0, attention: 2, remainingMonthlySlots: null });
 });
 
 test('an ended enrollment counts in the total but not as active or pending', async () => {
@@ -110,7 +110,7 @@ test('an ended enrollment counts in the total but not as active or pending', asy
 test('a not-started enrollment is pending, not active', async () => {
   await enroll(coachA, 'pending');
   const { data } = (await dashboard()).body;
-  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 0, pendingClients: 1, attention: 0, remainingMonthlySlots: null });
+  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 0, pendingClients: 1, queuedClients: 0, attention: 0, remainingMonthlySlots: null });
 });
 
 test('a not-started enrollment whose end date already passed is not pending', async () => {
@@ -127,7 +127,7 @@ test('deleted enrollments are excluded from every count', async () => {
   await enroll(coachA, 'active');
   const { data } = (await dashboard()).body;
   // The one live member has sent no Daily Update in 10 days; the deleted ones never count.
-  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 1, pendingClients: 0, attention: 1, remainingMonthlySlots: null });
+  assert.deepEqual(data, { totalEnrollments: 1, activeClients: 1, pendingClients: 0, queuedClients: 0, attention: 1, remainingMonthlySlots: null });
 });
 
 test("another coach's enrollments are never included - and a coachId in the request is ignored", async () => {
@@ -136,7 +136,7 @@ test("another coach's enrollments are never included - and a coachId in the requ
   await enroll(coachA, 'pending');
 
   const own = (await dashboard()).body.data;
-  assert.deepEqual(own, { totalEnrollments: 1, activeClients: 0, pendingClients: 1, attention: 0, remainingMonthlySlots: null });
+  assert.deepEqual(own, { totalEnrollments: 1, activeClients: 0, pendingClients: 1, queuedClients: 0, attention: 0, remainingMonthlySlots: null });
 
   // Asking for coach B's id changes nothing: identity comes from the token.
   const spoofed = (await dashboard(coachAToken, `?coachId=${coachB._id}`)).body.data;
@@ -162,7 +162,7 @@ test('a user with the coach role but no coach profile gets a clear 404', async (
 
 test('a coach with no enrollments sees zeros', async () => {
   const res = await dashboard();
-  assert.deepEqual(res.body.data, { totalEnrollments: 0, activeClients: 0, pendingClients: 0, attention: 0, remainingMonthlySlots: null });
+  assert.deepEqual(res.body.data, { totalEnrollments: 0, activeClients: 0, pendingClients: 0, queuedClients: 0, attention: 0, remainingMonthlySlots: null });
   assert.ok(mongoose.isValidObjectId(String(coachA._id)));
 });
 

@@ -308,9 +308,10 @@ test('11-14. list: active first (nearest expiry), then inactive (latest expiry);
   assert.deepEqual(await codes('?status=inactive'), ['FUTURE', 'RECENT', 'OLD']);
   assert.ok((await list('?status=inactive')).body.data.coupons.every((c) => c.status === 'inactive'));
 
+  // Every page holds 25 whatever size is asked for (utils/pagination.js).
   const page1 = await list('?page=1&pageSize=2');
-  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 2, total: 6, totalPages: 3 });
-  assert.deepEqual(await codes('?page=3&pageSize=2'), ['RECENT', 'OLD']);
+  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 25, total: 6, totalPages: 1, hasMore: false });
+  assert.deepEqual(await codes('?page=2&pageSize=2'), []);
 
   assert.deepEqual(await codes('?search=summer'), ['ACT_SOON']);
   assert.deepEqual(await codes('?visibility=private'), ['ACT_SOON', 'RECENT']);

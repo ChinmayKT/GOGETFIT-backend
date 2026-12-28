@@ -89,9 +89,13 @@ test('empty search and cleared search return the whole active list; archived nev
 test('Veg / Non-Veg filters, paging and the admin list keep working with search', async () => {
   assert.deepEqual(await search('high protein', '&foodType=Vegetarian'), ['Greek Yogurt [Plain]', 'Paneer (Low Fat)']);
   assert.deepEqual(await search('high protein', '&foodType=Non-Vegetarian'), ['Chicken Breast']);
-  const page = await server.request('GET', '/api/foods?search=protein&pageSize=2&page=2', { token: memberToken });
-  assert.deepEqual(page.body.data.foods.map((f) => f.name), ['Paneer (Low Fat)']);
+  // Pages are always 25 (a smaller pageSize is not honoured): all three on page 1, page 2 empty.
+  const page = await server.request('GET', '/api/foods?search=protein&pageSize=2&page=1', { token: memberToken });
+  assert.equal(page.body.data.foods.length, 3);
   assert.equal(page.body.data.pagination.total, 3);
+  const past = await server.request('GET', '/api/foods?search=protein&page=2', { token: memberToken });
+  assert.deepEqual(past.body.data.foods, []);
+  assert.equal(past.body.data.pagination.total, 3);
   // The admin portal's list: the same search.
   assert.deepEqual(await names('?search=no%20added%20sugar', '/api/admin/foods', adminToken), ['Paneer (Low Fat)']);
 });

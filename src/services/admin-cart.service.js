@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import CartItem from '../models/cart-item.model.js';
 import { PLAN_CURRENCY } from '../models/gogetfit-plan.model.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * "In cart" - the sales follow-up list.
@@ -13,9 +14,6 @@ import { PLAN_CURRENCY } from '../models/gogetfit-plan.model.js';
  *
  * The user, coach and plan are joined for display, never copied onto the cart.
  */
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -96,16 +94,18 @@ export const buildCartMatch = ({ coachId, planId, addedFrom, addedTo } = {}) => 
 
 /** One page of the In cart list. Search runs after the joins, on the member's details. */
 export const listCartItems = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.addedAt;
   const sortDir = params.sortDir === 'asc' ? 1 : -1;
 
-  const pipeline = [{ $match: buildCartMatch(params) }, ...lookups];
-
   const term = String(params.search ?? '').trim();
+  // Search and the name/plan/price sorts read joined fields, so only they join
+  // the whole filtered set; the default (date) sorts join just the 25-row page.
+  const joinFirst = term !== '' || sortField.includes('.');
+
+  const pipeline = [{ $match: buildCartMatch(params) }, ...(joinFirst ? lookups : [])];
+
   if (term !== '') {
     const pattern = new RegExp(escapeRegex(term), 'i');
     pipeline.push({
@@ -126,7 +126,12 @@ export const listCartItems = async (params = {}) => {
     ...pipeline,
     {
       $facet: {
-        rows: [{ $sort: { [sortField]: sortDir, _id: sortDir } }, { $skip: (page - 1) * pageSize }, { $limit: pageSize }],
+        rows: [
+          { $sort: { [sortField]: sortDir, _id: sortDir } },
+          { $skip: skip },
+          { $limit: pageSize },
+          ...(joinFirst ? [] : lookups),
+        ],
         total: [{ $count: 'count' }],
       },
     },
@@ -136,8 +141,6 @@ export const listCartItems = async (params = {}) => {
   return {
     rows: (result?.rows ?? []).map(toCartRow),
     total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };

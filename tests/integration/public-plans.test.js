@@ -106,11 +106,12 @@ test('the plan image is returned as stored; a plan without one has null', async 
 });
 
 test('paging works and a bad page is a 400; a token, if sent, changes nothing', async () => {
-  for (let i = 0; i < 3; i += 1) await seedPlan('LEVEL 1');
+  for (let i = 0; i < 27; i += 1) await seedPlan('LEVEL 1');
 
+  // pageSize=2 is clamped to the standard 25.
   const page2 = await publicPlans('?page=2&pageSize=2');
-  assert.equal(page2.body.data.plans.length, 1);
-  assert.deepEqual(page2.body.data.pagination, { page: 2, pageSize: 2, total: 3, totalPages: 2 });
+  assert.equal(page2.body.data.plans.length, 2);
+  assert.deepEqual(page2.body.data.pagination, { page: 2, pageSize: 25, total: 27, totalPages: 2, hasMore: false });
   assert.equal((await publicPlans('?page=0')).status, 400);
 });
 

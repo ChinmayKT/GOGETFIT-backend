@@ -101,7 +101,7 @@ test('a coach with several clients: statistics and one row per enrollment', asyn
   assert.equal(res.status, 200, JSON.stringify(res.body));
   const { summary, enrollments, coachId } = res.body.data;
   assert.equal(coachId, String(coachA._id));
-  assert.deepEqual(summary, { totalEnrollments: 3, uniqueClients: 3, activeClients: 1, pendingClients: 1, endedClients: 1, attention: 0 });
+  assert.deepEqual(summary, { totalEnrollments: 3, uniqueClients: 3, activeClients: 1, pendingClients: 1, queuedClients: 0, endedClients: 1, attention: 0 });
   assert.equal(enrollments.length, 3);
   assert.deepEqual(enrollments.map((e) => e.status).sort(), ['active', 'inactive', 'not_started']);
 });
@@ -127,11 +127,11 @@ test('deleted enrollments are excluded from the list and every count', async () 
   await enroll(coachA, asha, 'deleted');
   await enroll(coachA, asha, 'pending');
   const { summary, enrollments } = (await clients(coachA._id)).body.data;
-  assert.deepEqual(summary, { totalEnrollments: 1, uniqueClients: 1, activeClients: 0, pendingClients: 1, endedClients: 0, attention: 0 });
+  assert.deepEqual(summary, { totalEnrollments: 1, uniqueClients: 1, activeClients: 0, pendingClients: 1, queuedClients: 0, endedClients: 0, attention: 0 });
   assert.equal(enrollments.length, 1);
 });
 
-test('active / pending / ended: an ended cycle is in the total only', async () => {
+test('active / queued / ended: an ended cycle is in the total only; a plan bought during the live one is queued, not pending', async () => {
   const m = await seedUser(['user', 'client']);
   await enroll(coachA, m, 'active');
   await enroll(coachA, m, 'pending');
@@ -139,7 +139,8 @@ test('active / pending / ended: an ended cycle is in the total only', async () =
   const { summary } = (await clients(coachA._id)).body.data;
   assert.equal(summary.totalEnrollments, 3);
   assert.equal(summary.activeClients, 1);
-  assert.equal(summary.pendingClients, 1);
+  assert.equal(summary.pendingClients, 0);
+  assert.equal(summary.queuedClients, 1);
   assert.equal(summary.endedClients, 1);
 });
 
@@ -166,7 +167,7 @@ test("another coach's clients are never included", async () => {
   await enroll(coachB, mine, 'pending'); // the same member with another coach
 
   const { summary, enrollments } = (await clients(coachA._id)).body.data;
-  assert.deepEqual(summary, { totalEnrollments: 1, uniqueClients: 1, activeClients: 1, pendingClients: 0, endedClients: 0, attention: 0 });
+  assert.deepEqual(summary, { totalEnrollments: 1, uniqueClients: 1, activeClients: 1, pendingClients: 0, queuedClients: 0, endedClients: 0, attention: 0 });
   assert.deepEqual(enrollments.map((e) => e.user.name), ['Mine']);
 });
 

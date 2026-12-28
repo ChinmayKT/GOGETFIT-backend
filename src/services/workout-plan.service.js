@@ -7,19 +7,21 @@ import User from '../models/user.model.js';
 import Workout from '../models/workout.model.js';
 import WorkoutPlan, { WORKOUT_NOTE_MAX, WORKOUT_PLAN_MAX_BLOCKS } from '../models/workout-plan.model.js';
 import {
-  LIBRARY_MAX_PAGE_SIZE,
   LIBRARY_MAX_SEARCH,
-  LIBRARY_PAGE_SIZE,
   clientOfCoachEnrollment,
   coachNames,
   coachOfUser,
   escapeRegex,
+  libraryPage,
 } from './diet-plan.service.js';
 import { hiddenEnrollmentIdsOn } from './plan-lifecycle.service.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
 import { businessDayOf, isCalendarDay, startOfBusinessDay } from '../utils/business-date.js';
 import { ERROR_CODES, badRequest, notFound } from '../utils/errors.js';
 import { parseReps, parseSets } from '../utils/workout-prescription.js';
 import { traced } from '../logging/index.js';
+import { userTimezoneOf, userToday } from '../utils/user-timezone.js';
+import { pageMeta } from '../utils/pagination.js';
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 
@@ -31,7 +33,7 @@ const iso = (date) => (date ? new Date(date).toISOString() : null);
 
 const findUser = async (userId) => {
   if (!mongoose.isValidObjectId(userId)) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
-  const user = await User.findById(userId, { _id: 1, 'profile.name': 1 }).lean();
+  const user = await User.findById(userId, { _id: 1, 'profile.name': 1, timezone: 1, timezonePending: 1 }).lean();
   if (!user) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
   return user;
 };
@@ -86,17 +88,22 @@ export const toWorkoutPlanView = (doc, workoutsById) => ({
     })),
 });
 
-/** Member read: the plan on [date] (YYYY-MM-DD, default today in the business timezone), or null. */
-export const getWorkoutPlanForDay = async (userId, { date, now = new Date() } = {}) => {
-  const today = businessDayOf(now);
-  const day = date ?? today;
-  if (!isCalendarDay(day)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
+/**
+ * Member read: the plan on [date] (YYYY-MM-DD, default the member's today in
+ * their governing zone - [timezone] from the request, else theirs as stored),
+ * or null. `timezone` in the answer is that zone.
+ */
+export const getWorkoutPlanForDay = async (userId, { date, now = new Date(), timezone } = {}) => {
+  if (date !== undefined && !isCalendarDay(date)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
   const user = await findUser(userId);
+  const tz = timezone ?? userTimezoneOf(user, now);
+  const today = userToday(now, tz);
+  const day = date ?? today;
   const doc = await WorkoutPlan.findForDay(user._id, startOfBusinessDay(day), {
-    skipEnrollmentIds: await hiddenEnrollmentIdsOn(user._id, day),
+    skipEnrollmentIds: await hiddenEnrollmentIdsOn(user._id, day, tz),
   }).lean();
-  if (!doc) return { date: day, today, timezone: env.businessTimezone, workoutPlan: null };
-  return { date: day, today, timezone: env.businessTimezone, workoutPlan: toWorkoutPlanView(doc, await workoutsFor([doc])) };
+  if (!doc) return { date: day, today, timezone: tz, workoutPlan: null };
+  return { date: day, today, timezone: tz, workoutPlan: toWorkoutPlanView(doc, await workoutsFor([doc])) };
 };
 
 const workoutsFor = async (docs) => {
@@ -118,12 +125,14 @@ const workoutsFor = async (docs) => {
  *            else current; null with no days.
  * Nothing is derived beyond that; selected days stay exactly as stored.
  */
-export const listWorkoutPlansForAdmin = async (userId, { now = new Date() } = {}) => {
-  const today = businessDayOf(now);
+export const listWorkoutPlansForAdmin = async (userId, { now = new Date(), timezone } = {}) => {
+  // Admin: IST (no zone passed). Member / coach reads pass the member's zone.
+  const tz = timezone ?? env.businessTimezone;
+  const today = userToday(now, tz);
   const user = await findUser(userId);
   const docs = await WorkoutPlan.find({ clientId: user._id })
-    .sort({ assignedAt: -1, 'legacy.workoutPlanId': -1, _id: -1 })
-    .populate({ path: 'coachId', model: Coach, select: 'profile.level userId', populate: { path: 'userId', select: 'profile.name' } })
+    .sort(PRECEDENCE)
+    .populate(COACH_POPULATE)
     .lean();
   const workoutsById = await workoutsFor(docs);
 
@@ -133,29 +142,94 @@ export const listWorkoutPlansForAdmin = async (userId, { now = new Date() } = {}
     // Precedence order: the first active plan holding a day is the one shown.
     const shownDays = doc.status === 'active' ? view.days.filter((d) => !taken.has(d)) : [];
     for (const d of shownDays) taken.add(d);
-    const coach = doc.coachId && typeof doc.coachId === 'object' && doc.coachId.userId !== undefined ? doc.coachId : null;
-    return {
-      ...view,
-      status: doc.status,
-      period: !view.days.length ? null : view.days[0] > today ? 'upcoming' : view.days[view.days.length - 1] < today ? 'past' : 'current',
-      coach: coach ? { id: String(coach._id), name: coach.userId?.profile?.name ?? null, level: coach.profile?.level ?? null } : null,
-      legacy: doc.legacy
-        ? { workoutPlanId: doc.legacy.workoutPlanId, createdBy: doc.legacy.createdBy ?? null, coachSource: doc.legacy.coachSource ?? null }
-        : null,
-      counts: {
-        blocks: view.blocks.length,
-        exercises: view.blocks.reduce((n, b) => n + b.exercises.length, 0),
-        days: view.days.length,
-      },
-      shownDays,
-    };
+    return toListedPlan(doc, view, shownDays, today);
   });
 
   return {
     client: { id: String(user._id), name: user.profile?.name ?? null },
     today,
-    timezone: env.businessTimezone,
+    timezone: tz,
     workoutPlans,
+  };
+};
+
+/** The member's precedence on a shared day (WorkoutPlan.findForDay). */
+const PRECEDENCE = { assignedAt: -1, 'legacy.workoutPlanId': -1, _id: -1 };
+
+const COACH_POPULATE = { path: 'coachId', model: Coach, select: 'profile.level userId', populate: { path: 'userId', select: 'profile.name' } };
+
+/** A plan as the admin, coach and member lists show it (the view plus status, coach, legacy, counts, shownDays). */
+const toListedPlan = (doc, view, shownDays, today) => {
+  const coach = doc.coachId && typeof doc.coachId === 'object' && doc.coachId.userId !== undefined ? doc.coachId : null;
+  return {
+    ...view,
+    status: doc.status,
+    period: !view.days.length ? null : view.days[0] > today ? 'upcoming' : view.days[view.days.length - 1] < today ? 'past' : 'current',
+    coach: coach ? { id: String(coach._id), name: coach.userId?.profile?.name ?? null, level: coach.profile?.level ?? null } : null,
+    legacy: doc.legacy
+      ? { workoutPlanId: doc.legacy.workoutPlanId, createdBy: doc.legacy.createdBy ?? null, coachSource: doc.legacy.coachSource ?? null }
+      : null,
+    counts: {
+      blocks: view.blocks.length,
+      exercises: view.blocks.reduce((n, b) => n + b.exercises.length, 0),
+      days: view.days.length,
+    },
+    shownDays,
+  };
+};
+
+/**
+ * One page (PAGE_SIZE) of a client's workout plans, ordered, skipped and
+ * limited in Mongo. shownDays are exact without reading every plan: only the
+ * client's active plans holding a day inside this page's span compete, read
+ * in precedence order (selectedDates only), and a day is shown by the first.
+ * [member]: active plans only, latest last day first (undated last), then
+ * precedence - the member History order.
+ */
+const listWorkoutPlansPage = async (user, { page, pageSize, tz, now, member }) => {
+  const paging = libraryPage(page, pageSize);
+  const today = userToday(now, tz);
+  const filter = member ? { clientId: user._id, status: 'active' } : { clientId: user._id };
+  const [docs, total, hasActivePlan] = await Promise.all([
+    WorkoutPlan.find(filter)
+      .sort(member ? { toDate: -1, ...PRECEDENCE } : PRECEDENCE)
+      .skip(paging.skip)
+      .limit(paging.pageSize)
+      .populate(COACH_POPULATE)
+      .lean(),
+    WorkoutPlan.countDocuments(filter),
+    member ? null : WorkoutPlan.exists({ clientId: user._id, status: 'active' }),
+  ]);
+
+  const times = docs.filter((d) => d.status === 'active').flatMap((d) => (d.selectedDates ?? []).map((x) => new Date(x).getTime()));
+  const owner = new Map();
+  if (times.length) {
+    const rivals = await WorkoutPlan.find(
+      { clientId: user._id, status: 'active', selectedDates: { $elemMatch: { $gte: new Date(Math.min(...times)), $lte: new Date(Math.max(...times)) } } },
+      { selectedDates: 1 },
+    )
+      .sort(PRECEDENCE)
+      .lean();
+    for (const r of rivals) for (const d of r.selectedDates ?? []) if (!owner.has(businessDayOf(d))) owner.set(businessDayOf(d), String(r._id));
+  }
+
+  const workoutsById = await workoutsFor(docs);
+  const workoutPlans = docs.map((doc) => {
+    const view = toWorkoutPlanView(doc, workoutsById);
+    const shownDays = doc.status === 'active' ? [...new Set(view.days)].filter((d) => owner.get(d) === String(doc._id)) : [];
+    const listed = toListedPlan(doc, view, shownDays, today);
+    if (!member) return listed;
+    const { legacy: _legacy, ...rest } = listed;
+    return rest;
+  });
+
+  return {
+    client: { id: String(user._id), name: user.profile?.name ?? null },
+    today,
+    timezone: tz,
+    workoutPlans,
+    ...(member ? {} : { hasActivePlan: Boolean(hasActivePlan) }),
+    pagination: pageMeta(paging.page, paging.pageSize, total),
   };
 };
 
@@ -163,31 +237,27 @@ export const listWorkoutPlansForAdmin = async (userId, { now = new Date() } = {}
  * Coach read: the workout plans of the client in one of the signed-in coach's
  * own enrollments - the same check every coach read uses (the enrollment is
  * this coach's and not deleted; anything else is "not found"), then the same
- * plans, order, shown days and raw prescriptions as the admin read.
+ * plans, order, shown days and raw prescriptions as the admin read, a page
+ * (PAGE_SIZE) at a time. `hasActivePlan`: whether ANY of the client's plans
+ * is active, whichever page it is on.
  */
-export const listWorkoutPlansForCoach = async (coachUserId, enrollmentId, options = {}) =>
-  listWorkoutPlansForAdmin(await clientOfCoachEnrollment(coachUserId, enrollmentId), options);
+export const listWorkoutPlansForCoach = async (coachUserId, enrollmentId, { now = new Date(), page, pageSize } = {}) => {
+  const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
+  const user = await findUser(clientId);
+  // period (past / current / upcoming) against the client's own day.
+  return listWorkoutPlansPage(user, { page, pageSize, now, tz: await timezoneOfUserId(clientId, now) });
+};
 
 /**
  * Member read: the signed-in member's own workout plans, for History - the
  * same plans and shown days as the admin read, active ones only (an archived
  * plan was withdrawn), latest assigned day first (undated last), then the
- * precedence order. No legacy ids. The member is always the authenticated
- * user, never an id from the request.
+ * precedence order, a page (PAGE_SIZE) at a time. No legacy ids. The member
+ * is always the authenticated user, never an id from the request.
  */
-export const listMyWorkoutPlans = async (userId, options = {}) => {
-  const { client, today, timezone, workoutPlans } = await listWorkoutPlansForAdmin(userId, options);
-  const lastDay = (p) => p.toDate ?? '';
-  return {
-    client,
-    today,
-    timezone,
-    // Stable sort: equal last days keep the precedence order (newest assignment first).
-    workoutPlans: workoutPlans
-      .filter((p) => p.status === 'active')
-      .sort((a, b) => lastDay(b).localeCompare(lastDay(a)))
-      .map(({ legacy, ...p }) => p),
-  };
+export const listMyWorkoutPlans = async (userId, { now = new Date(), timezone, page, pageSize } = {}) => {
+  const user = await findUser(userId);
+  return listWorkoutPlansPage(user, { page, pageSize, now, tz: timezone ?? env.businessTimezone, member: true });
 };
 
 // ─── Coach: create a workout plan for a client ─────────────────────────────
@@ -306,16 +376,9 @@ const createWorkoutPlanForCoachImpl = async (coachUserId, enrollmentId, input, {
  */
 export const listWorkoutPlanLibraryForCoach = async (coachUserId, { scope, page, pageSize, search } = {}) => {
   if (scope !== 'you' && scope !== 'all') throw badRequest(ERROR_CODES.VALIDATION_ERROR, "scope must be 'you' or 'all'");
-  const parse = (value, fallback, label) => {
-    if (value === undefined) return fallback;
-    const n = Number(value);
-    if (!Number.isInteger(n) || n < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a positive integer`);
-    return n;
-  };
   const term = typeof search === 'string' ? search.trim() : '';
   if (term.length > LIBRARY_MAX_SEARCH) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `search must be at most ${LIBRARY_MAX_SEARCH} characters`);
-  const pageNo = parse(page, 1, 'page');
-  const size = Math.min(parse(pageSize, LIBRARY_PAGE_SIZE, 'pageSize'), LIBRARY_MAX_PAGE_SIZE);
+  const paging = libraryPage(page, pageSize);
   const coach = await coachOfUser(coachUserId);
 
   const match = { status: 'active' };
@@ -324,21 +387,31 @@ export const listWorkoutPlanLibraryForCoach = async (coachUserId, { scope, page,
     match.createdBy = { $in: [new mongoose.Types.ObjectId(String(coachUserId)), null] };
   }
   if (term !== '') match.name = { $regex: escapeRegex(term), $options: 'i' };
+  // Scope and search match first; only the small fields are sorted (never the
+  // blocks), and _id breaks ties because planId is not unique.
+  // ponytail: the computed-date sort still runs over every matching document
+  // per page; upgrade path is a stored createdOn with an index, or a keyset
+  // cursor on (createdOn, planId, _id) - see the index proposals.
   const [result] = await WorkoutPlan.aggregate([
     { $match: match },
-    {
-      $project: {
-        planId: 1,
-        name: 1,
-        coachId: 1,
-        createdOn: { $ifNull: ['$legacy.createDate', '$createdAt'] },
-        blocks: { $size: { $ifNull: ['$blocks', []] } },
-        exercises: { $sum: { $map: { input: { $ifNull: ['$blocks', []] }, as: 'b', in: { $size: { $ifNull: ['$$b.exercises', []] } } } } },
-      },
-    },
-    { $sort: { createdOn: -1, planId: -1 } },
-    { $facet: { items: [{ $skip: (pageNo - 1) * size }, { $limit: size }], total: [{ $count: 'n' }] } },
+    { $project: { planId: 1, name: 1, coachId: 1, createdOn: { $ifNull: ['$legacy.createDate', '$createdAt'] } } },
+    { $sort: { createdOn: -1, planId: -1, _id: -1 } },
+    { $facet: { items: [{ $skip: paging.skip }, { $limit: paging.pageSize }], total: [{ $count: 'n' }] } },
   ]);
+  // Block and exercise counts for this page's plans only, counted in Mongo.
+  const ids = result.items.map((i) => i._id);
+  const counted = ids.length
+    ? await WorkoutPlan.aggregate([
+        { $match: { _id: { $in: ids } } },
+        {
+          $project: {
+            blocks: { $size: { $ifNull: ['$blocks', []] } },
+            exercises: { $sum: { $map: { input: { $ifNull: ['$blocks', []] }, as: 'b', in: { $size: { $ifNull: ['$$b.exercises', []] } } } } },
+          },
+        },
+      ])
+    : [];
+  const counts = new Map(counted.map((c) => [String(c._id), { blocks: c.blocks, exercises: c.exercises }]));
   const names = await coachNames(result.items.map((i) => i.coachId));
   const total = result.total[0]?.n ?? 0;
   return {
@@ -348,9 +421,9 @@ export const listWorkoutPlanLibraryForCoach = async (coachUserId, { scope, page,
       name: i.name,
       createdOn: iso(i.createdOn),
       coach: i.coachId ? { id: String(i.coachId), name: names.get(String(i.coachId)) ?? null } : null,
-      counts: { blocks: i.blocks, exercises: i.exercises },
+      counts: counts.get(String(i._id)) ?? { blocks: 0, exercises: 0 },
     })),
-    pagination: { page: pageNo, pageSize: size, total, hasMore: pageNo * size < total },
+    pagination: pageMeta(paging.page, paging.pageSize, total),
   };
 };
 

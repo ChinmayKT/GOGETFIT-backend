@@ -140,31 +140,36 @@ test('2. an admin can read GET /api/admin/me', async () => {
 
 // --- 3. Admin can list users ----------------------------------------------
 
-test('3. an admin can list users, paginated', async () => {
+test('3. an admin can list users, paginated 25 at a time', async () => {
   await seedAdmin();
-  for (let i = 0; i < 12; i += 1) {
+  for (let i = 0; i < 59; i += 1) {
     await seedUser({ phone: `9190000001${String(i).padStart(2, '0')}`, name: `User ${i}` });
   }
   const { body: login } = await loginAdmin();
 
+  // A smaller requested size is not honoured: every page is 25 (utils/pagination.js).
   const first = await server.request('GET', '/api/admin/users?page=1&pageSize=5', {
     token: login.data.token,
   });
 
   assert.equal(first.status, 200);
-  assert.equal(first.body.data.users.length, 5);
-  assert.equal(first.body.data.pagination.total, 13, '12 members + the admin');
+  assert.equal(first.body.data.users.length, 25);
+  assert.equal(first.body.data.pagination.total, 60, '59 members + the admin');
   assert.equal(first.body.data.pagination.totalPages, 3);
+  assert.equal(first.body.data.pagination.hasMore, true);
 
-  const second = await server.request('GET', '/api/admin/users?page=2&pageSize=5', {
+  const second = await server.request('GET', '/api/admin/users?page=2', {
     token: login.data.token,
   });
-  assert.equal(second.body.data.users.length, 5);
+  assert.equal(second.body.data.users.length, 25);
   const firstIds = first.body.data.users.map((u) => u.id);
   assert.ok(
     second.body.data.users.every((u) => !firstIds.includes(u.id)),
     'pages must not overlap',
   );
+  const third = await server.request('GET', '/api/admin/users?page=3', { token: login.data.token });
+  assert.equal(third.body.data.users.length, 10);
+  assert.equal(third.body.data.pagination.hasMore, false);
 });
 
 test('3b. pageSize is capped so the browser can never request the whole collection', async () => {
@@ -175,7 +180,7 @@ test('3b. pageSize is capped so the browser can never request the whole collecti
     token: login.data.token,
   });
   assert.equal(response.status, 200);
-  assert.equal(response.body.data.pagination.pageSize, 100, 'clamped to MAX_PAGE_SIZE');
+  assert.equal(response.body.data.pagination.pageSize, 25, 'clamped to PAGE_SIZE');
 });
 
 test('3c. the list can be filtered by role and by status, and searched', async () => {
@@ -450,6 +455,8 @@ test('11 & 12. no response exposes the password hash, OTP material or any secret
       'profileCompleted',
       'roles',
       'status',
+      'timezone',
+      'timezoneSource',
       'updatedAt',
     ]);
     assert.equal(user.auth, undefined);

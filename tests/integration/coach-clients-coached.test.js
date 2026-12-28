@@ -42,7 +42,7 @@ const purchase = async (member, coach) => {
 const manual = (member, coach) =>
   createManualEnrollment(
     {
-      userId: member._id, planId: plan._id, coachId: coach._id, couponId: null, enrollDate: NOV_5, startDate: null, endDate: null,
+      userId: member._id, planId: plan._id, coachId: coach._id, couponId: null, enrollDate: NOV_5,
       payment: { method: 'cash', amount: 4999, paidAt: NOV_5, referenceId: null, notes: null },
     },
     admin._id,

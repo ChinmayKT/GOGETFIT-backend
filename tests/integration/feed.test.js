@@ -653,7 +653,8 @@ test('cursor pagination walks every post once, newest first, across a larger set
     assert.ok(pages < 10);
   } while (cursor);
 
-  assert.equal(pages, 5);
+  // Any requested limit is served as the standard page of 25.
+  assert.equal(pages, 2);
   assert.equal(seen.length, 45);
   assert.equal(new Set(seen.map((p) => p.id)).size, 45, 'no post appears twice');
   for (let i = 1; i < seen.length; i += 1) {
@@ -664,8 +665,9 @@ test('cursor pagination walks every post once, newest first, across a larger set
   // Filtered pages walk only that type.
   const transformations = (await feed(member.token, '?type=transformation&limit=50')).posts;
   assert.equal(transformations.length, 15);
-  assert.equal((await feed(member.token, '?limit=500')).posts.length, 45, 'limit is capped at 50');
-  assert.equal((await feed(member.token)).posts.length, 20, 'default page size');
+  assert.equal((await feed(member.token, '?limit=500')).posts.length, 25, 'an oversized limit is clamped to 25');
+  assert.equal((await feed(member.token)).posts.length, 25, 'default page size');
+  assert.equal((await api('GET', '/api/feed?limit=abc', member.token)).status, 400, 'a malformed limit is still refused');
   assert.equal((await api('GET', '/api/feed?cursor=nonsense', member.token)).status, 400);
 });
 
@@ -774,21 +776,48 @@ test('save and unsave: private, idempotent, and Saved Posts belongs to one accou
 test('Saved Posts pages with a cursor and leaves out posts that are no longer visible', async () => {
   const coach = await seedCoach();
   const member = await seedUser();
+  const other = await seedUser();
   const posts = [];
-  for (let i = 0; i < 7; i += 1) posts.push(await publishImages(coach.token));
+  for (let i = 0; i < 2; i += 1) posts.push(await publishImages(coach.token));
+  // 30 more, inserted directly; each saved a second apart (newest save first).
+  const base = Date.now();
+  const inserted = await Post.insertMany(
+    Array.from({ length: 30 }, (_, i) => ({
+      authorUserId: coach.user._id,
+      authorType: 'coach',
+      authorCoachId: coach.coach._id,
+      type: 'article',
+      text: `saved ${i}`,
+      mediaType: 'images',
+      media: [{ id: 'm', kind: 'image', position: 0, url: `http://example.test/s${i}.jpg`, storageKey: `s${i}.jpg` }],
+      status: 'published',
+      publishedAt: new Date(base - i * 1000),
+    })),
+  );
   for (const p of posts) await api('PUT', `/api/feed/posts/${p.id}/save`, member.token);
+  await PostSave.insertMany(inserted.map((p, i) => ({ userId: member.user._id, postId: p._id, createdAt: new Date(base + (i + 1) * 1000) })));
+  // Another member's saves never show.
+  await PostSave.insertMany(inserted.slice(0, 5).map((p) => ({ userId: other.user._id, postId: p._id, createdAt: new Date() })));
+  // A post hidden in the middle of the first page is skipped in the query: the page is still full.
+  await Post.updateOne({ _id: inserted[25]._id }, { $set: { status: 'hidden' } });
 
   const page1 = (await api('GET', '/api/users/me/saved-posts?limit=4', member.token)).body.data;
   const page2 = (await api('GET', `/api/users/me/saved-posts?limit=4&cursor=${page1.nextCursor}`, member.token)).body.data;
-  assert.equal(page1.posts.length, 4);
-  assert.equal(page2.posts.length, 3);
+  assert.equal(page1.posts.length, 25, 'any requested limit serves 25');
+  assert.ok(!page1.posts.some((p) => p.id === String(inserted[25]._id)));
+  assert.equal(page2.posts.length, 6);
   assert.equal(page2.nextCursor, null);
-  assert.equal(new Set([...page1.posts, ...page2.posts].map((p) => p.id)).size, 7);
+  const walked = [...page1.posts, ...page2.posts].map((p) => p.id);
+  assert.equal(new Set(walked).size, 31, 'no duplicates, nothing missing');
+  assert.deepEqual(walked.slice(0, 2), [String(inserted[29]._id), String(inserted[28]._id)], 'most recently saved first');
 
   await api('DELETE', `/api/coach/feed/posts/${posts[0].id}`, coach.token);
-  const after = (await api('GET', '/api/users/me/saved-posts?limit=50', member.token)).body.data.posts;
-  assert.equal(after.length, 6);
-  assert.ok(!after.some((p) => p.id === posts[0].id));
+  const after = (await api('GET', '/api/users/me/saved-posts?limit=50', member.token)).body.data;
+  assert.equal(after.posts.length, 25, 'an oversized limit is clamped to 25');
+  const rest = (await api('GET', `/api/users/me/saved-posts?cursor=${after.nextCursor}`, member.token)).body.data.posts;
+  assert.equal(after.posts.length + rest.length, 30);
+  assert.ok(![...after.posts, ...rest].some((p) => p.id === posts[0].id));
+  assert.equal((await api('GET', '/api/users/me/saved-posts', other.token)).body.data.posts.length, 5, 'only the caller\'s saves');
   // The deleted post can still be unsaved.
   assert.equal((await api('DELETE', `/api/feed/posts/${posts[0].id}/save`, member.token)).status, 200);
 });
@@ -1054,12 +1083,10 @@ test('the media filter narrows the Feed with type, pages with a cursor, and is o
   }
   const transformationVideo = await publishVideo(coach.token, { type: 'transformation' });
 
+  // limit=3 is served as the standard page of 25, so all five fit on one page.
   const first = await feed(member.token, '?type=article&mediaType=video&limit=3');
-  assert.deepEqual(first.posts.map((p) => p.id), videos.slice(2).reverse().map((p) => p.id));
-  assert.ok(first.nextCursor);
-  const second = await feed(member.token, `?type=article&mediaType=video&limit=3&cursor=${encodeURIComponent(first.nextCursor)}`);
-  assert.deepEqual(second.posts.map((p) => p.id), videos.slice(0, 2).reverse().map((p) => p.id));
-  assert.equal(second.nextCursor, null);
+  assert.deepEqual(first.posts.map((p) => p.id), videos.slice().reverse().map((p) => p.id));
+  assert.equal(first.nextCursor, null);
 
   assert.deepEqual(await feedIds(member.token, '?mediaType=video&type=transformation'), [transformationVideo.id]);
   assert.equal((await feedIds(member.token, '?mediaType=images')).length, 5);
@@ -1226,16 +1253,94 @@ test('coach filter pages with a cursor, every post once', async () => {
     // Same instant for pairs, so the _id tie-break is exercised.
     publishedAt: new Date(base - Math.floor(i / 2) * 1000),
   });
-  await Post.insertMany([...Array.from({ length: 25 }, (_, i) => make(coach, i)), ...Array.from({ length: 5 }, (_, i) => make(other, i))]);
+  await Post.insertMany([...Array.from({ length: 60 }, (_, i) => make(coach, i)), ...Array.from({ length: 5 }, (_, i) => make(other, i))]);
 
   const seen = [];
   let cursor;
   do {
     const qs = `?coachId=${coach.coach._id}&limit=7${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ''}`;
     const pageData = await feed(member.token, qs);
+    assert.ok(pageData.posts.length <= 25);
     seen.push(...pageData.posts.map((p) => p.id));
     cursor = pageData.nextCursor;
   } while (cursor);
-  assert.equal(seen.length, 25);
-  assert.equal(new Set(seen).size, 25, 'no duplicates across pages');
+  assert.equal(seen.length, 60);
+  assert.equal(new Set(seen).size, 60, 'no duplicates across pages');
+});
+
+// --- the 25-per-page standard ---------------------------------------------------------------
+
+const rawPost = (c, i, base, overrides = {}) => ({
+  authorUserId: c.user._id,
+  authorType: 'coach',
+  authorCoachId: c.coach._id,
+  type: 'article',
+  text: `p${i}`,
+  mediaType: 'images',
+  media: [{ id: 'm', kind: 'image', position: 0, url: `http://example.test/${i}.jpg`, storageKey: `${i}.jpg` }],
+  status: 'published',
+  // Triples share an instant, so the _id tie-break is exercised on every page.
+  publishedAt: new Date(base - Math.floor(i / 3) * 1000),
+  ...overrides,
+});
+
+test('1000-post walk: every page <= 25, the union is exactly the visible set; a filter match on a late page is found; an inactive coach never leaks', async (t) => {
+  const coach = await seedCoach();
+  const hiddenCoach = await seedCoach({ status: 'inactive' });
+  const member = await seedUser();
+  const base = Date.now();
+  // Only every 97th post is a transformation, so they sit on late pages of the unfiltered walk.
+  const docs = Array.from({ length: 1000 }, (_, i) => rawPost(coach, i, base, i % 97 === 96 ? { type: 'transformation' } : {}));
+  const inserted = await Post.insertMany(docs);
+  await Post.insertMany(Array.from({ length: 30 }, (_, i) => rawPost(hiddenCoach, 2000 + i, base)));
+
+  const started = performance.now();
+  const seen = [];
+  let cursor;
+  let pages = 0;
+  do {
+    const data = await feed(member.token, cursor ? `?cursor=${encodeURIComponent(cursor)}` : '');
+    assert.ok(data.posts.length <= 25);
+    if (data.nextCursor) assert.equal(data.posts.length, 25, 'every page but the last is full');
+    seen.push(...data.posts.map((p) => p.id));
+    cursor = data.nextCursor;
+    pages += 1;
+  } while (cursor);
+  const ms = performance.now() - started;
+  t.diagnostic(`feed 1000-post walk: ${pages} pages in ${ms.toFixed(0)} ms (${(ms / pages).toFixed(1)} ms/page)`);
+
+  assert.equal(pages, 40);
+  assert.equal(new Set(seen).size, seen.length, 'no duplicates');
+  assert.deepEqual(new Set(seen), new Set(inserted.map((p) => String(p._id))), 'nothing missing, nothing from the inactive coach');
+
+  // The filter runs before paging: the 10 transformations come back on the first page.
+  const filtered = await feed(member.token, '?type=transformation');
+  assert.equal(filtered.posts.length, 10);
+  assert.equal(filtered.nextCursor, null);
+  const lastTransformation = String(inserted[969]._id);
+  assert.ok(seen.indexOf(lastTransformation) >= 950, 'which the unfiltered walk only reaches on page 39');
+  assert.ok(filtered.posts.some((p) => p.id === lastTransformation));
+});
+
+test('Coach Feed own posts: 25 per page by cursor, only the caller\'s, type filter before paging', async () => {
+  const coach = await seedCoach();
+  const other = await seedCoach();
+  const base = Date.now();
+  await Post.insertMany([
+    ...Array.from({ length: 30 }, (_, i) => rawPost(coach, i, base, i === 29 ? { type: 'transformation' } : {})),
+    ...Array.from({ length: 10 }, (_, i) => rawPost(other, 100 + i, base)),
+  ]);
+  const own = (qs) => api('GET', `/api/coach/feed/posts${qs}`, coach.token).then((r) => {
+    assert.equal(r.status, 200, JSON.stringify(r.body));
+    return r.body.data;
+  });
+  const first = await own('?limit=100');
+  assert.equal(first.posts.length, 25, 'oversized limit clamped');
+  assert.ok(first.posts.every((p) => p.author.coachId === String(coach.coach._id)));
+  const second = await own(`?cursor=${encodeURIComponent(first.nextCursor)}`);
+  assert.equal(second.posts.length, 5);
+  assert.equal(second.nextCursor, null);
+  assert.equal(new Set([...first.posts, ...second.posts].map((p) => p.id)).size, 30);
+  const transformations = await own('?type=transformation');
+  assert.deepEqual(transformations.posts.map((p) => p.text), ['p29'], 'the oldest post, found by the filter on page 1');
 });

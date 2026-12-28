@@ -236,8 +236,10 @@ test('body parsing: unknown fields, lengths, enums, timezone, ISO dates', () => 
 
 test('list query and event body validation', () => {
   assert.deepEqual(validateAnnouncementListQuery({ status: 'active', platform: 'ios', date: '2026-12-15', page: '2' }), {
-    search: '', type: '', status: 'active', priority: '', audience: '', platform: 'ios', date: '2026-12-15', page: 2, pageSize: 20,
+    search: '', type: '', status: 'active', priority: '', audience: '', platform: 'ios', date: '2026-12-15', page: 2, pageSize: 25,
   });
+  assert.equal(validateAnnouncementListQuery({ pageSize: '500' }).pageSize, 25, 'oversized is clamped, not refused');
+  rejects(() => validateAnnouncementListQuery({ pageSize: 'abc' }), /pageSize/);
   rejects(() => validateAnnouncementListQuery({ status: 'live' }), /status/);
   rejects(() => validateAnnouncementListQuery({ date: '2026-02-30' }), /date/);
   rejects(() => validateAnnouncementEvent({ eventId: 'x', type: 'impression', sessionId: crypto.randomUUID() }), /eventId/);

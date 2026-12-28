@@ -270,6 +270,34 @@ export const validateMemberCoachListQuery = (query = {}) => {
   return out;
 };
 
+/**
+ * The Clients tab's filters: 'pending' and 'queued' are one row per plan
+ * (plan-queue.service.js); 'active', 'expired' and 'stopped' narrow the All
+ * roster (one row per member) by its row's state.
+ */
+export const COACH_CLIENT_STATUSES = ['pending', 'queued', 'active', 'expired', 'stopped'];
+
+/** The Clients tab's orders (coach-dashboard.service.js rowOrder). */
+export const COACH_CLIENT_SORTS = ['recent', 'name', 'planStart'];
+
+/**
+ * GET /api/coach/clients: paging and search, plus an optional filter and
+ * sort. The page size is always 25 (utils/pagination.js): a larger one is
+ * clamped by the service, never refused.
+ */
+export const validateCoachClientsQuery = (query = {}) => {
+  const out = validateMemberCoachListQuery(query);
+  if (query.status !== undefined && query.status !== '') {
+    if (!COACH_CLIENT_STATUSES.includes(query.status)) fail(`status must be one of: ${COACH_CLIENT_STATUSES.join(', ')}`);
+    out.status = query.status;
+  }
+  if (query.sort !== undefined && query.sort !== '') {
+    if (!COACH_CLIENT_SORTS.includes(query.sort)) fail(`sort must be one of: ${COACH_CLIENT_SORTS.join(', ')}`);
+    out.sort = query.sort;
+  }
+  return out;
+};
+
 const MAX_CERTIFICATION_TEXT = 120;
 
 const optionalDay = (value, label) => {

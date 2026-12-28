@@ -160,18 +160,18 @@ test('member search: by phone and name, with why someone cannot join, and unregi
 
 test('a search with more matches than are listed says so', async () => {
   const { id } = await buy(2);
-  await seedMembers(10, 'Common');
-  assert.deepEqual([(await candidates(id, 'common')).candidates.length, (await candidates(id, 'common')).hasMore], [10, false]);
-  await seedUser('Common 11');
-  assert.deepEqual([(await candidates(id, 'common')).candidates.length, (await candidates(id, 'common')).hasMore], [10, true]);
+  await seedMembers(25, 'Common');
+  assert.deepEqual([(await candidates(id, 'common')).candidates.length, (await candidates(id, 'common')).hasMore], [25, false]);
+  await seedUser('Common 26');
+  assert.deepEqual([(await candidates(id, 'common')).candidates.length, (await candidates(id, 'common')).hasMore], [25, true]);
 
-  await EnrolledClient.insertMany(Array.from({ length: 20 }, () => ({
+  await EnrolledClient.insertMany(Array.from({ length: 25 }, () => ({
     userId: new mongoose.Types.ObjectId(), planId: new mongoose.Types.ObjectId(), capacitySeats: 2, isDeleted: false, payment: { status: 'Success', transactionId: 'bulk_ref' },
   })));
   const purchases = async () => (await get('/group-purchases?search=bulk_ref')).body.data;
-  assert.deepEqual([(await purchases()).groupPurchases.length, (await purchases()).hasMore], [20, false]);
+  assert.deepEqual([(await purchases()).groupPurchases.length, (await purchases()).hasMore], [25, false]);
   await EnrolledClient.updateOne({ _id: id }, { $set: { 'payment.transactionId': 'bulk_ref' } });
-  assert.deepEqual([(await purchases()).groupPurchases.length, (await purchases()).hasMore], [20, true]);
+  assert.deepEqual([(await purchases()).groupPurchases.length, (await purchases()).hasMore], [25, true]);
 });
 
 test('2-, 3-, 4- and 6-member plans: everyone is enrolled and no figure moves', async () => {

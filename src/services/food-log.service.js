@@ -5,23 +5,29 @@ import DietPlan from '../models/diet-plan.model.js';
 import Food from '../models/food.model.js';
 import FoodLog, { FOOD_LOG_DAILY_SUBMISSIONS, FOOD_LOG_MEALS, mealFoodsOf } from '../models/food-log.model.js';
 import User from '../models/user.model.js';
-import { businessDayOf, isCalendarDay, startOfBusinessDay } from '../utils/business-date.js';
+import { isCalendarDay } from '../utils/business-date.js';
+import { startOfStorageDay, userTimezoneOf } from '../utils/user-timezone.js';
 import { ERROR_CODES, badRequest, conflict, notFound, tooManyRequests } from '../utils/errors.js';
 import { assertValidImage } from '../utils/image.js';
+import { PAGE_SIZE } from '../utils/pagination.js';
 import { clientOfCoachEnrollment, contributed, effectiveTargetsOf } from './diet-plan.service.js';
 import { toFoodRow } from './food.service.js';
+import { memberDailyDayOf } from './member-day.service.js';
 import { hiddenEnrollmentIdsOn, planAccessOf, planNotActive, requireActivePlan } from './plan-lifecycle.service.js';
 import { foodLogMealImageFolder, getStorage } from './storage/index.js';
 import { traced } from '../logging/index.js';
 
 /**
- * The member's Intake food log, one document per business day.
+ * The member's Intake food log, one document per member day.
  *
  * Submitting saves the day's whole meal state as the app holds it - the
  * same document is updated on every submission, entries keep their identity
  * (entryId) and their nutrition snapshot, and nothing on another day is ever
- * touched. Each meal holds its `foods` and at most one photo (`image`). The day is always the server's business day (env.businessTimezone);
- * a new day is a new document, so yesterday's log stays as it was.
+ * touched. Each meal holds its `foods` and at most one photo (`image`). The
+ * day is always resolved by the server: the member's today in their own
+ * governing zone, never before a day they already logged (memberDailyDayOf,
+ * docs/timezone.md) - a new day is a new document, so yesterday's log stays
+ * as it was. `timezone` on each log is the zone that governed it.
  */
 
 const NUTRIENTS = ['calories', 'fat', 'carbs', 'protein'];
@@ -42,9 +48,18 @@ const limitReached = () =>
 
 const findUser = async (userId) => {
   if (!mongoose.isValidObjectId(userId)) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
-  const user = await User.findById(userId, { _id: 1 }).lean();
+  const user = await User.findById(userId, { _id: 1, timezone: 1, timezonePending: 1 }).lean();
   if (!user) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
   return user;
+};
+
+/**
+ * The member's governing zone and Intake day at [now]: [timeZone] when the
+ * request already resolved it (req.timezone), else from the loaded member.
+ */
+const dayContext = async (user, now, timeZone) => {
+  const tz = timeZone ?? userTimezoneOf(user, now);
+  return { tz, day: await memberDailyDayOf(user._id, now, tz) };
 };
 
 /** All four as finite numbers, or null - targets are whole or absent. */
@@ -146,14 +161,15 @@ const ownImage = async (clientId, logDate, meal, image) => {
  * log points at can never be lost. A cleanup would sweep food-logs/ folders
  * for files no FoodLog references, a day or more after their day.
  */
-const uploadFoodLogMealImageImpl = async (userId, meal, buffer, { now = new Date() } = {}) => {
+const uploadFoodLogMealImageImpl = async (userId, meal, buffer, { now = new Date(), timezone } = {}) => {
   const n = Number(meal);
   if (!FOOD_LOG_MEALS.includes(n)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'meal must be 1 to 8');
   const type = assertValidImage(buffer, { maxBytes: env.storage.maxUploadBytes });
   const user = await findUser(userId);
-  // The same rule as a submission: no photo is stored outside an active plan.
-  await requireActivePlan(user._id, now);
-  const logDate = businessDayOf(now);
+  // The same day and rule as a submission: no photo outside an active plan,
+  // and its folder is the day the next submission will be saved on.
+  const { tz, day: logDate } = await dayContext(user, now, timezone);
+  await requireActivePlan(user._id, now, tz);
   const storage = getStorage();
   const url = await storage.save(buffer, { folder: foodLogMealImageFolder(user._id, logDate, n), extension: type.extension });
   return { date: logDate, meal: n, image: { url, storageKey: storage.keyFor(url) } };
@@ -163,9 +179,9 @@ const uploadFoodLogMealImageImpl = async (userId, meal, buffer, { now = new Date
  * The plan, coach and targets a day's log starts with. Its enrollment is the
  * one authorizing the submission ([enrollment], requireActivePlan's).
  */
-const resolveDaySnapshot = async (clientId, logDate, memberGoal, enrollment) => {
-  const plan = await DietPlan.findForDay(clientId, startOfBusinessDay(logDate), {
-    skipEnrollmentIds: await hiddenEnrollmentIdsOn(clientId, logDate),
+const resolveDaySnapshot = async (clientId, logDate, memberGoal, enrollment, timeZone) => {
+  const plan = await DietPlan.findForDay(clientId, startOfStorageDay(logDate), {
+    skipEnrollmentIds: await hiddenEnrollmentIdsOn(clientId, logDate, timeZone),
   }).lean();
   let targets = null;
   let targetsSource = null;
@@ -190,24 +206,26 @@ const resolveDaySnapshot = async (clientId, logDate, memberGoal, enrollment) => 
 /**
  * Member read: the log of [date] (YYYY-MM-DD, default today), or null when
  * nothing was submitted that day. Always the authenticated member's own.
+ * `today` is the member's Intake day (the one a submission now saves to) and
+ * `timezone` their governing zone - for a coach read too: the client's.
  */
-export const getFoodLogForDay = async (userId, { date, now = new Date() } = {}) => {
-  const today = businessDayOf(now);
-  const day = date ?? today;
-  if (!isCalendarDay(day)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
+export const getFoodLogForDay = async (userId, { date, now = new Date(), timezone } = {}) => {
+  if (date !== undefined && !isCalendarDay(date)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
   const user = await findUser(userId);
+  const { tz, day: today } = await dayContext(user, now, timezone);
+  const day = date ?? today;
   // Another day's log is Food Intake History - an active-plan feature, as
   // the history list is (403 INTAKE_PLAN_NOT_ACTIVE). Today stays readable:
   // it carries what Intake may offer (planAccess), plan or not.
-  if (day !== today) await requireActivePlan(user._id, now);
+  if (day !== today) await requireActivePlan(user._id, now, tz);
   const [doc, { access }] = await Promise.all([
     FoodLog.findOne({ clientId: user._id, logDate: day }).lean(),
-    planAccessOf(user._id, now),
+    planAccessOf(user._id, now, tz),
   ]);
   return {
     date: day,
     today,
-    timezone: env.businessTimezone,
+    timezone: tz,
     foodLog: await viewOf(doc),
     submissions: submissionsOf(doc),
     // What Intake may offer today: Submit, and the member's own calorie goal.
@@ -230,14 +248,16 @@ export const getFoodLogForDay = async (userId, { date, now = new Date() } = {}) 
  *    (coach's Set Calorie Intake, else the plan's own), or - with no plan -
  *    the member's own goal they sent, else none.
  */
-const submitFoodLogImpl = async (userId, input, { now = new Date() } = {}) => {
+const submitFoodLogImpl = async (userId, input, { now = new Date(), timezone } = {}) => {
   const user = await findUser(userId);
+  // The member's day (their zone, floored at the newest day already used -
+  // a timezone switch west can never reopen a day and so a 4th submission).
+  const { tz, day: logDate } = await dayContext(user, now, timezone);
   // Only during an active plan, decided at the moment of submitting: a log
   // from the plan's last day sent after it ended is refused (no grace), and
   // the `day` sent never matters here.
-  const { enrollment, access } = await planAccessOf(user._id, now);
+  const { enrollment, access } = await planAccessOf(user._id, now, tz);
   if (!enrollment) throw planNotActive();
-  const logDate = businessDayOf(now);
   // Meals loaded for another day (the app kept yesterday's screen past
   // midnight) are never written into today's log.
   if (input.day && input.day !== logDate) {
@@ -246,7 +266,7 @@ const submitFoodLogImpl = async (userId, input, { now = new Date() } = {}) => {
   const existing = await FoodLog.findOne({ clientId: user._id, logDate }).lean();
   const result = async (doc) => ({
     date: logDate,
-    timezone: env.businessTimezone,
+    timezone: tz,
     foodLog: await viewOf(doc),
     submissions: submissionsOf(doc),
     planAccess: access,
@@ -352,11 +372,11 @@ const submitFoodLogImpl = async (userId, input, { now = new Date() } = {}) => {
         targets: existing.targets ?? null,
         targetsSource: existing.targetsSource ?? null,
       }
-    : await resolveDaySnapshot(user._id, logDate, input.memberGoal, enrollment);
+    : await resolveDaySnapshot(user._id, logDate, input.memberGoal, enrollment, tz);
   const consumed = sumConsumed(meals);
 
   const set = {
-    timezone: env.businessTimezone,
+    timezone: tz,
     consumed,
     remaining: remainingOf(snapshot.targets, consumed),
     meals,
@@ -398,8 +418,19 @@ const submitFoodLogImpl = async (userId, input, { now = new Date() } = {}) => {
   }
 };
 
-const HISTORY_DEFAULT_LIMIT = 20;
-const HISTORY_MAX_LIMIT = 60;
+/**
+ * A meal's food count, from the stored arrays without loading them: `foods`
+ * when it has any, else the pre-rename `entries` - mealFoodsOf's rule.
+ */
+const mealFoodCount = {
+  $let: {
+    vars: {
+      foods: { $cond: [{ $isArray: '$$m.foods' }, { $size: '$$m.foods' }, 0] },
+      entries: { $cond: [{ $isArray: '$$m.entries' }, { $size: '$$m.entries' }, 0] },
+    },
+    in: { $cond: [{ $gt: ['$$foods', 0] }, '$$foods', '$$entries'] },
+  },
+};
 
 /** One saved day in History: its totals only - no meals, no foods. */
 const toHistoryItem = (doc) => ({
@@ -409,8 +440,8 @@ const toHistoryItem = (doc) => ({
   targetsSource: doc.targetsSource ?? null,
   consumed: doc.consumed,
   remaining: doc.remaining ?? null,
-  mealsLogged: (doc.meals ?? []).filter((m) => mealFoodsOf(m).length).length,
-  foodsLogged: (doc.meals ?? []).reduce((n, m) => n + mealFoodsOf(m).length, 0),
+  mealsLogged: (doc.mealFoodCounts ?? []).filter((n) => n > 0).length,
+  foodsLogged: (doc.mealFoodCounts ?? []).reduce((n, c) => n + c, 0),
   submittedAt: doc.submittedAt ? new Date(doc.submittedAt).toISOString() : null,
 });
 
@@ -424,19 +455,18 @@ const toHistoryItem = (doc) => ({
  * nextCursor it returned (the last date it held). Pages are by date, the
  * unique key per member, so none overlap or skip a day.
  */
-export const getFoodLogHistory = async (userId, { from, to, limit, cursor, now = new Date() } = {}) => {
+export const getFoodLogHistory = async (userId, { from, to, limit, cursor, now = new Date(), timezone } = {}) => {
   for (const [label, value] of [['from', from], ['to', to], ['cursor', cursor]]) {
     if (value !== undefined && !isCalendarDay(value)) {
       throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a valid YYYY-MM-DD day`);
     }
   }
   if (from && to && from > to) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'from must not be after to');
-  let size = HISTORY_DEFAULT_LIMIT;
-  if (limit !== undefined) {
-    size = Number.parseInt(limit, 10);
-    if (!Number.isInteger(size) || size < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
-    size = Math.min(size, HISTORY_MAX_LIMIT);
+  // Always PAGE_SIZE; a malformed limit is still a 400, a larger one is clamped.
+  if (limit !== undefined && !(Number.parseInt(limit, 10) >= 1)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
   }
+  const size = PAGE_SIZE;
   const user = await findUser(userId);
 
   const logDate = {};
@@ -444,14 +474,29 @@ export const getFoodLogHistory = async (userId, { from, to, limit, cursor, now =
   if (to) logDate.$lte = to;
   if (cursor) logDate.$lt = cursor;
   const filter = { clientId: user._id, ...(Object.keys(logDate).length ? { logDate } : {}) };
-  const docs = await FoodLog.find(filter, { meals: 1, logDate: 1, status: 1, targets: 1, targetsSource: 1, consumed: 1, remaining: 1, submittedAt: 1 })
-    .sort({ logDate: -1 })
-    .limit(size + 1)
-    .lean();
+  // Only each meal's food count leaves MongoDB, never the meals themselves.
+  const docs = await FoodLog.aggregate([
+    { $match: filter },
+    { $sort: { logDate: -1 } },
+    { $limit: size + 1 },
+    {
+      $project: {
+        logDate: 1,
+        status: 1,
+        targets: 1,
+        targetsSource: 1,
+        consumed: 1,
+        remaining: 1,
+        submittedAt: 1,
+        mealFoodCounts: { $map: { input: { $ifNull: ['$meals', []] }, as: 'm', in: mealFoodCount } },
+      },
+    },
+  ]);
   const page = docs.slice(0, size);
+  const { tz, day: today } = await dayContext(user, now, timezone);
   return {
-    timezone: env.businessTimezone,
-    today: businessDayOf(now),
+    timezone: tz,
+    today,
     items: page.map(toHistoryItem),
     nextCursor: docs.length > size ? page[page.length - 1].logDate : null,
   };

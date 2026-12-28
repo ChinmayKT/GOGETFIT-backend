@@ -133,8 +133,8 @@ test('admin creates, reads, patches (revision++) and deletes; full JSON shape an
   const a = await created({ state: 'draft' });
   assert.deepEqual(Object.keys(a).sort(), [
     'audience', 'badgeColor', 'badgeLabel', 'buttonLayout', 'clicks', 'createdAt', 'createdBy', 'endsAt', 'frequency', 'id',
-    'imageUrl', 'impressions', 'message', 'name', 'primaryAction', 'primaryText', 'priority', 'publishedAt', 'revision',
-    'secondaryAction', 'secondaryText', 'seen', 'startsAt', 'state', 'status', 'timezone', 'title', 'type', 'updatedAt', 'updatedBy',
+    'imageUrl', 'impressions', 'localWindow', 'message', 'name', 'primaryAction', 'primaryText', 'priority', 'publishedAt', 'revision',
+    'scheduleMode', 'secondaryAction', 'secondaryText', 'seen', 'startsAt', 'state', 'status', 'timezone', 'title', 'type', 'updatedAt', 'updatedBy',
   ]);
   assert.equal(a.status, 'draft');
   assert.equal(a.revision, 1);
@@ -296,9 +296,13 @@ test('list: derived status filter, other filters, pagination, global summary, pe
   // Live starts 03:30 UTC on the 15th = 09:00 IST on the 15th; New York reads Paused's start as the 14th.
   assert.deepEqual(names(await list('?date=2026-12-14')), ['Expired', 'Paused']);
 
-  const page = await list('?page=2&pageSize=2');
-  assert.deepEqual(names(page), ['Scheduled ios', 'Live android']);
-  assert.deepEqual(page.pagination, { page: 2, pageSize: 2, total: 5, totalPages: 3 });
+  // Every page is 25: a requested pageSize of 2 is ignored, not refused.
+  const page = await list('?page=1&pageSize=2');
+  assert.equal(names(page).length, 5);
+  assert.deepEqual(page.pagination, { page: 1, pageSize: 25, limit: 25, total: 5, totalPages: 1, hasMore: false });
+  assert.deepEqual(names(await list('?page=2')), []);
+  assert.equal((await req('GET', '/api/admin/announcements?pageSize=500')).status, 200, 'oversized is clamped, not a 400');
+  assert.equal((await req('GET', '/api/admin/announcements?page=abc')).status, 400);
   assert.equal((await req('GET', '/api/admin/announcements?status=live')).status, 400);
   assert.equal((await req('GET', '/api/admin/announcements?date=2026-13-01')).status, 400);
 

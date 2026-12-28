@@ -34,7 +34,7 @@ export const validateUserListQuery = (query = {}) => {
     if (Number.isNaN(pageSize) || pageSize < 1) {
       throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'pageSize must be a positive integer');
     }
-    // Not an error when too large - the service clamps it to MAX_PAGE_SIZE.
+    // Not an error when too large - the service clamps it to 25 (PAGE_SIZE).
     out.pageSize = pageSize;
   }
 

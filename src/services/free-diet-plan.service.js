@@ -3,10 +3,8 @@ import mongoose from 'mongoose';
 import FreeDietPlan from '../models/free-diet-plan.model.js';
 import User from '../models/user.model.js';
 import { ERROR_CODES, conflict, notFound } from '../utils/errors.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 import { dietTypeForFoodType, missingMatchInputs, targetCaloriesFor } from './free-diet-plan-match.service.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -256,11 +254,9 @@ export const buildPlanFilter = ({ search, dietType, status } = {}) => {
   return filter;
 };
 
-/** One page of plans. Always paginated and always capped. */
+/** One page (25) of plans: filters over every plan first, then the sort, _id last. */
 export const listPlans = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.updatedAt;
   const sortDir = params.sortDir === 'asc' ? 1 : -1;
@@ -270,19 +266,13 @@ export const listPlans = async (params = {}) => {
   const [docs, total] = await Promise.all([
     FreeDietPlan.find(filter)
       .sort({ [sortField]: sortDir, _id: 1 })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     FreeDietPlan.countDocuments(filter),
   ]);
 
-  return {
-    rows: docs.map(toPlanRow),
-    total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
-  };
+  return { rows: docs.map(toPlanRow), pagination: pageMeta(page, pageSize, total) };
 };
 
 export const getPlanById = async (id) => {

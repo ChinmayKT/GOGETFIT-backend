@@ -13,8 +13,9 @@ import Coach from '../models/coach.model.js';
 import EnrolledClient from '../models/enrolled-client.model.js';
 import User from '../models/user.model.js';
 import WeeklyUpdate from '../models/weekly-update.model.js';
-import { businessDayOf } from '../utils/business-date.js';
+import { storageDayOf } from '../utils/user-timezone.js';
 import { ERROR_CODES, AppError, badRequest, forbidden, notFound } from '../utils/errors.js';
+import { PAGE_SIZE } from '../utils/pagination.js';
 import { assertValidImage } from '../utils/image.js';
 import { assertValidVideo } from '../utils/video.js';
 import {
@@ -24,8 +25,10 @@ import {
 } from '../validators/weekly-update.validator.js';
 import { profileSnapshot } from './daily-update.service.js';
 import { clientOfCoachEnrollment } from './diet-plan.service.js';
+import { memberWeeklyDayOf } from './member-day.service.js';
 import { listMemberEnrollments } from './member-enrollment.service.js';
 import { getStorage, weeklyUpdateMediaFolder } from './storage/index.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
 import { traced } from '../logging/index.js';
 
 /**
@@ -35,18 +38,18 @@ import { traced } from '../logging/index.js';
  *   authenticated JWT user -> their enrollment (the active one, else the latest
  *   purchase - the questionnaire / Body Metrics rule) -> coach and plan
  *
- * Nothing about ownership comes from a request. The report date is today's
- * business day (Asia/Kolkata): the app names it, and the server refuses any
- * other day for a write (another day is read-only).
+ * Nothing about ownership comes from a request. The report date is the
+ * member's day, resolved by the server in their own governing zone and never
+ * before a report date they already used (memberWeeklyDayOf). The app may
+ * omit it or send the literal `today`; an explicit date must be that same
+ * day, else 409 WEEKLY_UPDATE_DAY_CLOSED with `today` (another day is
+ * read-only).
  *
  * Photos are uploaded first, into the day's draft; the submit then checks the
  * three required photos are there, validates the nine measurements, snapshots
  * the member's gender / age / height and makes the record final - all in one
  * conditional write, so a double tap or a retry never makes two.
  */
-
-const HISTORY_DEFAULT_LIMIT = 20;
-const HISTORY_MAX_LIMIT = 50;
 
 const iso = (date) => (date ? new Date(date).toISOString() : null);
 const id = (value) => (value ? String(value) : null);
@@ -88,8 +91,8 @@ const isDuplicateKey = (error) => error?.code === 11000;
  * one. Before any coach Start there is none: 403 INTAKE_PLAN_NOT_ACTIVE - the
  * app's Journey keeps Weekly Update closed until the coach starts the plan.
  */
-const enrollmentFor = async (userId, now) => {
-  const { current, enrollments } = await listMemberEnrollments(userId, now);
+const enrollmentFor = async (userId, now, timeZone) => {
+  const { current, enrollments } = await listMemberEnrollments(userId, now, timeZone);
   const chosen = current ?? enrollments.find((e) => e.hasStarted) ?? null;
   if (!chosen && enrollments.length) {
     throw forbidden(ERROR_CODES.INTAKE_PLAN_NOT_ACTIVE, 'Weekly Update opens once your coach starts your plan.');
@@ -110,17 +113,32 @@ const enrollmentFor = async (userId, now) => {
 /** Week of the plan [reportDate] falls in (1-based); null before it has started. */
 const weekNumberOf = (enrollment, reportDate) => {
   if (!enrollment.hasStarted || !enrollment.startDate) return null;
-  const startDay = businessDayOf(enrollment.startDate);
+  const startDay = storageDayOf(enrollment.startDate);
   const days = (Date.parse(`${reportDate}T00:00:00Z`) - Date.parse(`${startDay}T00:00:00Z`)) / 86_400_000;
   return days < 0 ? null : Math.floor(days / 7) + 1;
 };
 
-/** Writes are for today only; returns today. */
-const assertToday = (reportDate, now) => {
-  const today = businessDayOf(now);
-  if (reportDate !== today) throw dayClosed(today);
-  return today;
+/** The path's / body's literal alias for "the member's day, as the server resolves it". */
+export const TODAY_ALIAS = 'today';
+
+/** The member's governing zone ([timeZone] when the request resolved it) and their Weekly Update day. */
+const dayContext = async (userId, now, timeZone) => {
+  const tz = timeZone ?? (await timezoneOfUserId(userId, now));
+  return { tz, today: await memberWeeklyDayOf(userId, now, tz) };
 };
+
+/**
+ * Writes are for the member's day only: [requested] is `today`, null (not
+ * sent) or that same day; returns the day and zone. Any other day: 409.
+ */
+const resolveWriteDay = async (userId, requested, now, timeZone) => {
+  const { tz, today } = await dayContext(userId, now, timeZone);
+  if (requested !== null && requested !== undefined && requested !== TODAY_ALIAS && requested !== today) throw dayClosed(today);
+  return { tz, reportDate: today };
+};
+
+/** A path date: `today`, else a YYYY-MM-DD (400 otherwise). */
+const pathDate = (date) => (date === TODAY_ALIAS ? TODAY_ALIAS : validateReportDate(date, 'date'));
 
 const draftFilter = (clientId, enrollmentId, reportDate) => ({ clientId, enrollmentId, reportDate, status: 'draft' });
 
@@ -131,13 +149,18 @@ const discard = async (media) => {
     .catch((error) => logger.warn(`Could not remove a Weekly Update file: ${error.message}`));
 };
 
-/** GET one day - the member's open draft for [date], else their latest submitted one. */
-export const getMemberWeeklyUpdate = async (userId, date, { now = new Date() } = {}) => {
-  const reportDate = validateReportDate(date, 'date');
+/**
+ * GET one day - the member's open draft for [date] (`today`: the member's
+ * day), else their latest submitted one. `today` is the member's day.
+ */
+export const getMemberWeeklyUpdate = async (userId, date, { now = new Date(), timezone } = {}) => {
+  const requested = pathDate(date);
+  const { today } = await dayContext(userId, now, timezone);
+  const reportDate = requested === TODAY_ALIAS ? today : requested;
   // Today's open draft first (the app resumes its photos), else the latest submitted.
   const doc = await WeeklyUpdate.findOne({ clientId: userId, reportDate }).sort({ status: 1, updatedAt: -1 }).lean();
   if (!doc) throw notFound(ERROR_CODES.WEEKLY_UPDATE_NOT_FOUND, 'No Weekly Update for that date');
-  return { today: businessDayOf(now), weeklyUpdate: toWeeklyUpdate(doc) };
+  return { today, weeklyUpdate: toWeeklyUpdate(doc) };
 };
 
 /**
@@ -145,11 +168,10 @@ export const getMemberWeeklyUpdate = async (userId, date, { now = new Date() } =
  * the first upload). Validated by its bytes; the file it replaces is removed
  * only once the record points at the new one.
  */
-const setMemberWeeklyUpdateMediaImpl = async (userId, date, slot, buffer, { now = new Date() } = {}) => {
+const setMemberWeeklyUpdateMediaImpl = async (userId, date, slot, buffer, { now = new Date(), timezone } = {}) => {
   validateWeeklyMediaSlot(slot);
-  const reportDate = validateReportDate(date, 'date');
-  assertToday(reportDate, now);
-  const enrollment = await enrollmentFor(userId, now);
+  const { tz, reportDate } = await resolveWriteDay(userId, pathDate(date), now, timezone);
+  const enrollment = await enrollmentFor(userId, now, tz);
   const field = `progressMedia.${WEEKLY_MEDIA_FIELDS[slot]}`;
 
   const type =
@@ -171,7 +193,7 @@ const setMemberWeeklyUpdateMediaImpl = async (userId, date, slot, buffer, { now 
       draftFilter(userId, enrollment._id, reportDate),
       {
         $set: { [field]: media, coachId: enrollment.coachId ?? null, planId: enrollment.planId ?? null },
-        $setOnInsert: { clientId: userId, enrollmentId: enrollment._id, reportDate, timezone: env.businessTimezone },
+        $setOnInsert: { clientId: userId, enrollmentId: enrollment._id, reportDate, timezone: tz },
       },
       { returnDocument: 'before', upsert: true, runValidators: true, setDefaultsOnInsert: true },
     ).lean();
@@ -191,11 +213,10 @@ const setMemberWeeklyUpdateMediaImpl = async (userId, date, slot, buffer, { now 
 };
 
 /** DELETE media - clears one slot of today's draft, then removes its file. */
-const removeMemberWeeklyUpdateMediaImpl = async (userId, date, slot, { now = new Date() } = {}) => {
+const removeMemberWeeklyUpdateMediaImpl = async (userId, date, slot, { now = new Date(), timezone } = {}) => {
   validateWeeklyMediaSlot(slot);
-  const reportDate = validateReportDate(date, 'date');
-  assertToday(reportDate, now);
-  const enrollment = await enrollmentFor(userId, now);
+  const { tz, reportDate } = await resolveWriteDay(userId, pathDate(date), now, timezone);
+  const enrollment = await enrollmentFor(userId, now, tz);
   const field = WEEKLY_MEDIA_FIELDS[slot];
 
   const before = await WeeklyUpdate.findOneAndUpdate(
@@ -215,10 +236,10 @@ const removeMemberWeeklyUpdateMediaImpl = async (userId, date, slot, { now = new
  * final, so concurrent submits of one draft produce one record, and a retry
  * carrying the same submissionId gets that record back.
  */
-const submitMemberWeeklyUpdateImpl = async (userId, body, { now = new Date() } = {}) => {
-  const { reportDate, measurements, submissionId } = validateWeeklyUpdateSubmission(body);
-  assertToday(reportDate, now);
-  const enrollment = await enrollmentFor(userId, now);
+const submitMemberWeeklyUpdateImpl = async (userId, body, { now = new Date(), timezone } = {}) => {
+  const { reportDate: requested, measurements, submissionId } = validateWeeklyUpdateSubmission(body);
+  const { tz, reportDate } = await resolveWriteDay(userId, requested, now, timezone);
+  const enrollment = await enrollmentFor(userId, now, tz);
   const key = { clientId: userId, enrollmentId: enrollment._id, reportDate };
 
   const user = await User.findById(userId).lean();
@@ -277,12 +298,11 @@ const afterCursor = (cursor) => {
 /** Submitted updates of [query], newest report date first, a page at a time. */
 const historyOf = async (query, { limit, cursor } = {}) => {
   const after = cursor !== undefined ? afterCursor(cursor) : {};
-  let size = HISTORY_DEFAULT_LIMIT;
-  if (limit !== undefined) {
-    size = Number.parseInt(limit, 10);
-    if (!Number.isInteger(size) || size < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
-    size = Math.min(size, HISTORY_MAX_LIMIT);
+  // Always PAGE_SIZE; a malformed limit is still a 400, a larger one is clamped.
+  if (limit !== undefined && !(Number.parseInt(limit, 10) >= 1)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'limit must be a positive integer');
   }
+  const size = PAGE_SIZE;
   const docs = await WeeklyUpdate.find({ ...query, status: 'submitted', ...after })
     .sort({ reportDate: -1, _id: -1 })
     .limit(size + 1)

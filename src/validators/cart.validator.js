@@ -90,3 +90,19 @@ export const validatePurchase = (body = {}) => {
 
   return { ...validateCouponChoice(body), paymentReference, paymentMethod: paymentMethod ?? null };
 };
+
+/**
+ * GET /users/me/coupons and GET /users/me/enrollments?page= - paging only. A
+ * malformed page or size is a 400; any well-formed size is served as 25
+ * (utils/pagination.js clamps it).
+ */
+export const validatePageQuery = (query = {}) => {
+  const out = {};
+  for (const key of ['page', 'pageSize']) {
+    if (query[key] === undefined) continue;
+    const n = Number(query[key]);
+    if (!Number.isInteger(n) || n < 1) fail(`${key} must be a positive integer`);
+    out[key] = n;
+  }
+  return out;
+};

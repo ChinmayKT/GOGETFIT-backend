@@ -8,6 +8,7 @@ import {
   connectTestDb,
   disconnectTestDb,
   login,
+  skipOtpCooldown,
   startTestServer,
 } from '../helpers/test-server.js';
 
@@ -477,4 +478,31 @@ test('a new account is created with the full profile shape', async () => {
   // Nothing is written at the root any more.
   assert.equal(Object.prototype.hasOwnProperty.call(raw, 'email'), false);
   assert.equal(Object.prototype.hasOwnProperty.call(raw, 'isVerified'), false);
+});
+
+test('the name is stored and shown exactly as typed: case and spaces between initials kept', async () => {
+  for (const typed of ['Chinmay K T', 'Chinmay KT', 'chinmay k  t', 'DJ McDonald']) {
+    const saved = await server.request('PATCH', '/api/users/me/profile', { token, body: { name: typed } });
+    assert.equal(saved.status, 200);
+    assert.equal(saved.body.data.user.profile.name, typed, 'PATCH response');
+
+    const me = await server.request('GET', '/api/users/me', { token });
+    assert.equal(me.body.data.user.profile.name, typed, 'GET /me');
+
+    const stored = await User.findOne({ 'phone.normalized': `91${PHONE}` }).lean();
+    assert.equal(stored.profile.name, typed, 'database');
+  }
+
+  // The Admin Portal reads the same, unchanged name.
+  const user = await User.findOneAndUpdate(
+    { 'phone.normalized': `91${PHONE}` },
+    { $set: { roles: ['user', 'admin'] } },
+    { new: true },
+  );
+  await skipOtpCooldown(`91${PHONE}`);
+  const { token: adminToken } = await login(server.request, PHONE);
+  const list = await server.request('GET', '/api/admin/users?pageSize=50', { token: adminToken });
+  assert.equal(list.status, 200);
+  const row = list.body.data.users.find((item) => item.id === String(user._id));
+  assert.equal(row?.name ?? row?.profile?.name, 'DJ McDonald', 'admin list');
 });

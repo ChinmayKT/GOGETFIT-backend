@@ -12,6 +12,7 @@ import { ERROR_CODES, notFound } from '../utils/errors.js';
 import {
   validateCreateIntroVideo,
   validateIntroVideoListQuery,
+  validateMemberIntroVideoQuery,
   validateUpdateIntroVideo,
 } from '../validators/intro-video.validator.js';
 
@@ -27,11 +28,8 @@ const handle = (fn) => async (req, res, next) => {
 
 /** GET /api/admin/intro-videos */
 export const getIntroVideos = handle(async (req, res) => {
-  const r = await listIntroVideos(validateIntroVideoListQuery(req.query));
-  res.status(200).json({
-    success: true,
-    data: { introVideos: r.rows, pagination: { page: r.page, pageSize: r.pageSize, total: r.total, totalPages: r.totalPages } },
-  });
+  const { rows, pagination } = await listIntroVideos(validateIntroVideoListQuery(req.query));
+  res.status(200).json({ success: true, data: { introVideos: rows, pagination } });
 });
 
 /** GET /api/admin/intro-videos/:id */
@@ -84,7 +82,7 @@ export const deleteIntroVideoMedia = (slot) =>
     res.status(200).json({ success: true, message: `Introductory video ${slot} removed`, data: { introVideo } });
   });
 
-/** GET /api/intro-videos - the signed-in member's lesson list. */
-export const getMemberIntroVideos = handle(async (_req, res) => {
-  res.status(200).json({ success: true, data: { introVideos: await listIntroVideosForMember() } });
+/** GET /api/intro-videos?page - the signed-in member's lesson list, 25 per page. */
+export const getMemberIntroVideos = handle(async (req, res) => {
+  res.status(200).json({ success: true, data: await listIntroVideosForMember(validateMemberIntroVideoQuery(req.query)) });
 });

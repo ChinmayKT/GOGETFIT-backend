@@ -1,5 +1,6 @@
 import { BODY_MEASUREMENT_BY_KEY, BODY_MEASUREMENT_KEYS, MEDIA_SLOTS } from '../constants/body-metrics-definition.js';
 import { BODY_METRICS_STATUSES } from '../models/body-metrics.model.js';
+import { MEASUREMENT_RANGE_MESSAGE, isMeasurementInRange } from '../constants/measurement-limits.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
 
 /**
@@ -8,8 +9,9 @@ import { ERROR_CODES, badRequest } from '../utils/errors.js';
  * the gender copied from the user profile are refused outright rather than
  * ignored, so a client trying to set them learns it cannot. Media are not part of this body: they go through the upload route.
  *
- * Every measurement given must be a finite number - no range, precision or
- * length limit. A draft may leave any of them out; null clears one.
+ * Every measurement given must be a finite number; the circumference ones
+ * (neck, chest, arms, waist, hips, thighs) must also be 0-200 cm. No precision
+ * or length limit. A draft may leave any of them out; null clears one.
  */
 
 const invalid = (message) => badRequest(ERROR_CODES.VALIDATION_ERROR, message);
@@ -18,6 +20,9 @@ const FORBIDDEN_KEYS = ['userId', 'enrollmentId', 'coachId', 'gender', 'submitte
 
 export const validateMeasurement = (key, value) => {
   if (typeof value !== 'number' || !Number.isFinite(value)) throw invalid(`${key} must be a number`);
+  if (BODY_MEASUREMENT_BY_KEY.get(key)?.rangeChecked && !isMeasurementInRange(value)) {
+    throw badRequest(ERROR_CODES.VALIDATION_ERROR, MEASUREMENT_RANGE_MESSAGE, { field: key });
+  }
   return value;
 };
 

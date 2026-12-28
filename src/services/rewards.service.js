@@ -2,10 +2,15 @@ import mongoose from 'mongoose';
 
 import logger from '../config/logger.js';
 import DailyUpdate from '../models/daily-update.model.js';
-import EnrolledClient, { currentEnrollmentOf, enrollmentLifecycle, enrollmentStatus } from '../models/enrolled-client.model.js';
+import EnrolledClient, {
+  currentEnrollmentOf,
+  enrollmentLifecycle,
+  enrollmentLifecycleOnDay,
+  enrollmentStatus,
+} from '../models/enrolled-client.model.js';
 import GoGetFitCoins from '../models/gogetfit-coins.model.js';
 import Streak from '../models/streak.model.js';
-import { businessDayOf } from '../utils/business-date.js';
+import { DEFAULT_USER_TIMEZONE, storageDayOf } from '../utils/user-timezone.js';
 import { traced } from '../logging/index.js';
 
 /**
@@ -21,24 +26,26 @@ import { traced } from '../logging/index.js';
 export const COINS_PER_DAY = 5;
 
 /**
- * The member's active plan today (enrollmentLifecycle: started, first day
- * reached, last day not passed) with its dates, or null. A bought plan the
- * coach has not started, a scheduled one and an ended one earn nothing.
+ * The member's plan active on [day] - the Daily Update's own day key, which
+ * the server already resolved in the member's zone (enrollmentLifecycleOnDay:
+ * started, first day reached, last day not passed, its stored days decoded
+ * with storageDayOf) - with its dates, or null. A bought plan the coach has
+ * not started, a scheduled one and an ended one earn nothing.
  */
-const planOf = async (userId, now) => {
+const planOf = async (userId, day) => {
   const docs = await EnrolledClient.find({ userId, isDeleted: { $ne: true } })
     .sort({ enrollDate: -1, createdAt: -1, _id: -1 })
     .populate({ path: 'planId', select: 'durationWeeks' })
     .lean();
-  const doc = docs.find((d) => enrollmentLifecycle(d, now) === 'active');
+  const doc = docs.find((d) => enrollmentLifecycleOnDay(d, day) === 'active');
   if (!doc) return null;
   const weeks = doc.planId?.durationWeeks;
   return {
     enrollmentId: doc._id,
     coachId: doc.coachId ?? null,
     planId: doc.planId?._id ?? null,
-    planStartDate: businessDayOf(doc.startDate),
-    planEndDate: businessDayOf(doc.endDate),
+    planStartDate: storageDayOf(doc.startDate),
+    planEndDate: storageDayOf(doc.endDate),
     // The purchased length; without one, the days the dates span.
     planDays:
       Number.isFinite(weeks) && weeks > 0
@@ -61,14 +68,16 @@ const summaryOf = (streak, coins, awarded) => ({
  * be (the newest enrollment that is neither deleted nor ended): its weeks × 7.
  * Only the plan's length - no dates are made up and nothing is started.
  */
-const currentPlanDays = async (userId, now) => {
+const currentPlanDays = async (userId, now, timeZone) => {
   const docs = await EnrolledClient.find({ userId, isDeleted: { $ne: true } })
     .sort({ enrollDate: -1, createdAt: -1, _id: -1 })
     .populate({ path: 'planId', select: 'durationWeeks' })
     .lean();
   // The current plan first (currentEnrollmentOf) - never a plan bought during
   // it - else, as before, the newest one neither deleted nor ended.
-  const doc = currentEnrollmentOf(docs, now) ?? docs.find((d) => ['active', 'not_started'].includes(enrollmentStatus(d, now)));
+  const doc =
+    currentEnrollmentOf(docs, now, timeZone) ??
+    docs.find((d) => ['active', 'not_started'].includes(enrollmentStatus(d, now, timeZone)));
   const weeks = doc?.planId?.durationWeeks;
   return Number.isFinite(weeks) && weeks > 0 ? weeks * 7 : null;
 };
@@ -85,17 +94,17 @@ const ENDED = new Set(['completed', 'stopped', 'deleted']);
  * planDays the plan held now) - the next plan's first day starts a new count.
  * The Coins are never touched by that: earned and unspent, they stay. A plan
  * bought during the running one changes nothing - the streak follows the
- * plan it was counted on.
+ * plan it was counted on. "Ended" is on the member's day ([timeZone]).
  */
-export const getRewards = async (userId, now = new Date()) => {
+export const getRewards = async (userId, now = new Date(), timeZone = DEFAULT_USER_TIMEZONE) => {
   const [streak, coins] = await Promise.all([
     Streak.findOne({ clientId: userId }).lean(),
     GoGetFitCoins.findOne({ clientId: userId }).lean(),
   ]);
   const plan = streak?.enrollmentId ? await EnrolledClient.findById(streak.enrollmentId).lean() : null;
-  const ended = Boolean(streak) && (!plan || ENDED.has(enrollmentLifecycle(plan, now)));
+  const ended = Boolean(streak) && (!plan || ENDED.has(enrollmentLifecycle(plan, now, timeZone)));
   const summary = summaryOf(ended ? null : streak, coins, false);
-  if (!streak || ended) summary.planDays = await currentPlanDays(userId, now);
+  if (!streak || ended) summary.planDays = await currentPlanDays(userId, now, timeZone);
   return summary;
 };
 
@@ -104,12 +113,17 @@ export const getRewards = async (userId, now = new Date()) => {
  * rewards the day if it is a day of the member's active plan, not rewarded
  * before, and the plan's count is not full. Returns the Streak and Coins as
  * they now stand, and whether this call rewarded.
+ *
+ * Once per day KEY: [date] is the record's day (the member's day, floored so
+ * a timezone switch never reopens one), and the claim below is on that
+ * record - so a zone change can never earn a second reward for a real day.
+ * [timezone] only shapes the summary read afterwards (getRewards).
  */
-const rewardDailyUpdateImpl = async ({ userId, dailyUpdateId, date, now = new Date() }) => {
-  const plan = await planOf(userId, now);
+const rewardDailyUpdateImpl = async ({ userId, dailyUpdateId, date, now = new Date(), timezone = DEFAULT_USER_TIMEZONE }) => {
+  const plan = await planOf(userId, date);
   // Days of the active plan only.
   const inPlan = plan && date >= plan.planStartDate && date <= plan.planEndDate;
-  if (!inPlan) return { ...(await getRewards(userId, now)), rewardAwarded: false, coinsAwarded: 0 };
+  if (!inPlan) return { ...(await getRewards(userId, now, timezone)), rewardAwarded: false, coinsAwarded: 0 };
 
   const session = await mongoose.startSession();
   let awarded = false;
@@ -155,7 +169,7 @@ const rewardDailyUpdateImpl = async ({ userId, dailyUpdateId, date, now = new Da
   } finally {
     await session.endSession();
   }
-  return { ...(await getRewards(userId, now)), rewardAwarded: awarded, coinsAwarded: awarded ? COINS_PER_DAY : 0 };
+  return { ...(await getRewards(userId, now, timezone)), rewardAwarded: awarded, coinsAwarded: awarded ? COINS_PER_DAY : 0 };
 };
 
 /**

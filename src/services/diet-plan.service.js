@@ -14,7 +14,11 @@ import { toFoodRow } from './food.service.js';
 import { ACTOR_ADMIN, ACTOR_COACH, resolveEnrollmentForActor } from './diet-plan-create-data.service.js';
 import { round2 } from '../utils/fitness-calculations.js';
 import { hiddenEnrollmentIdsOn, planAccessOf, unstartedEnrollmentIds } from './plan-lifecycle.service.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
+import { userTimezoneOf, userToday } from '../utils/user-timezone.js';
 import { traced } from '../logging/index.js';
+import env from '../config/env.js';
+import { MAX_PAGE, PAGE_SIZE, pageMeta } from '../utils/pagination.js';
 
 /**
  * Coach-assigned diet plans, read-only. See docs/diet-plans-design.md.
@@ -221,7 +225,7 @@ const toViews = async (docs, today, ownerId) => {
 
 const findUser = async (userId) => {
   if (!mongoose.isValidObjectId(userId)) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
-  const user = await User.findById(userId).select('profile.name').lean();
+  const user = await User.findById(userId).select('profile.name timezone timezonePending').lean();
   if (!user) throw notFound(ERROR_CODES.USER_NOT_FOUND, 'User not found');
   return user;
 };
@@ -251,16 +255,21 @@ export const listDietPlansForAdmin = async (userId, { today = businessDayOf(new 
  * Member read: the ONE plan the member sees on [date] (default: today, as a
  * business day), or null. The member is always the authenticated user - never
  * an id from the request. The day rule is DietPlan.findForDay, the same rule
- * the admin schedule is built from.
+ * the admin schedule is built from. "Today" is the member's own day in their
+ * governing zone ([timezone] from the request, else theirs as stored) - for a
+ * coach's view of the client too.
  */
-export const getDietPlanForDay = async (userId, { date, today = businessDayOf(new Date()), now = new Date(), coachView = false } = {}) => {
+export const getDietPlanForDay = async (userId, { date, today: givenToday, now = new Date(), coachView = false, timezone } = {}) => {
+  if (date !== undefined && !isCalendarDay(date)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
+  const user = await findUser(userId);
+  const tz = timezone ?? userTimezoneOf(user, now);
+  const today = givenToday ?? userToday(now, tz);
   const day = date ?? today;
   if (!isCalendarDay(day)) throw badRequest(ERROR_CODES.VALIDATION_ERROR, 'date must be a valid YYYY-MM-DD day');
-  const user = await findUser(userId);
 
   // The member's own view passes over plans of enrollments not started yet,
   // and of a stopped one from its stop day; the coach's view is unchanged.
-  const skipEnrollmentIds = coachView ? [] : await hiddenEnrollmentIdsOn(user._id, day);
+  const skipEnrollmentIds = coachView ? [] : await hiddenEnrollmentIdsOn(user._id, day, tz);
   const doc = await DietPlan.findForDay(user._id, startOfBusinessDay(day), { skipEnrollmentIds }).populate(POPULATE).lean();
   const { views, missing } = await toViews(doc ? [doc] : [], today, userId);
   const view = views[0] ?? null;
@@ -270,7 +279,7 @@ export const getDietPlanForDay = async (userId, { date, today = businessDayOf(ne
   // after the plan ends.
   // The plan itself (foods, totals, bmr, tdee) is unchanged. The coach always
   // sees them (coachView).
-  if (view && !coachView && !(await planAccessOf(user._id, now)).access.planActive) {
+  if (view && !coachView && !(await planAccessOf(user._id, now, tz)).access.planActive) {
     Object.assign(view, { coachGivenTargets: null, coachTargetsSetAt: null, effectiveTargets: null, targetsSource: null });
   }
   return { date: day, today, dietPlan: view, missingFoodIds: missing };
@@ -292,6 +301,30 @@ const mergeContiguous = (spans) => {
 };
 
 /**
+ * A document's runs: one per contiguous stretch of its days - a plan with
+ * picked days is one run per stretch of them, so its gaps stay gaps here
+ * exactly as in the day lookup.
+ */
+const runsOf = (d) => {
+  const base = { id: String(d._id), planId: d.planId, status: d.status, assignedAt: iso(d.assignedAt), doc: d };
+  const picked = daysOfDoc(d);
+  if (!picked) return [{ ...base, fromDate: businessDayOf(d.fromDate), toDate: businessDayOf(d.toDate) }];
+  const stretches = [];
+  for (const day of picked) {
+    const last = stretches[stretches.length - 1];
+    if (last && addCalendarDays(last.toDate, 1) === day) last.toDate = day;
+    else stretches.push({ ...base, fromDate: day, toDate: day });
+  }
+  return stretches;
+};
+
+/** What a History item is built from: no foods, only the meals' frozen nutrition. */
+const HISTORY_FIELDS = {
+  planId: 1, name: 1, goal: 1, coachId: 1, targets: 1, status: 1, fromDate: 1, toDate: 1, selectedDates: 1, assignedAt: 1, enrollmentId: 1,
+  'meals.foods.qty': 1, 'meals.foods.portion': 1, 'meals.foods.calories': 1, 'meals.foods.protein': 1, 'meals.foods.carbs': 1, 'meals.foods.fat': 1,
+};
+
+/**
  * Member read: the plans the member HAD - one item per logical plan (planId),
  * its date runs grouped, newest first. A plan is history once its last covered
  * day is before today (business day); current and upcoming plans are not.
@@ -305,48 +338,74 @@ const mergeContiguous = (spans) => {
  *
  * Lightweight: no Food documents are read - only each plan's own frozen meal
  * snapshots, for `totals`. The member is always the authenticated user.
+ *
+ * Paged: PAGE_SIZE plans per page ([page], default 1), ordered and counted in
+ * Mongo; only the page's documents (and, for `shown`, the plans overlapping
+ * their days) are read.
  */
-export const getDietPlanHistoryForUser = async (userId, { today = businessDayOf(new Date()), includeCurrent = false } = {}) => {
+export const getDietPlanHistoryForUser = async (
+  userId,
+  { today: givenToday, includeCurrent = false, timezone, now = new Date(), page, pageSize } = {},
+) => {
+  const paging = libraryPage(page, pageSize);
   const user = await findUser(userId);
-  const [all, unstartedIds] = await Promise.all([
-    DietPlan.find({ clientId: user._id, status: 'active' }).populate(POPULATE[0]).lean(),
-    unstartedEnrollmentIds(user._id),
-  ]);
+  // "Today" is the member's own day (their zone; the client's for a coach).
+  const today = givenToday ?? userToday(now, timezone ?? userTimezoneOf(user, now));
   // Plans of enrollments the coach has not started were never the member's
   // (getDietPlanForDay passes over them): left out of the member's History
   // and of what the member saw (shown). The coach still lists them - they
   // assign them before Start - with nothing shown yet.
-  const unstarted = new Set(unstartedIds.map(String));
-  const notStarted = (d) => Boolean(d.enrollmentId) && unstarted.has(String(d.enrollmentId));
-  const docs = includeCurrent ? all : all.filter((d) => !notStarted(d));
+  const unstartedIds = await unstartedEnrollmentIds(user._id);
+  const scope = { clientId: user._id, status: 'active' };
+  const seenScope = unstartedIds.length ? { ...scope, enrollmentId: { $nin: unstartedIds } } : scope;
+  const listedScope = includeCurrent ? scope : seenScope;
 
-  // One run per contiguous stretch: a plan with picked days is one run per
-  // stretch of them, so its gaps stay gaps here exactly as in the day lookup.
-  const runs = docs.flatMap((d) => {
-    const base = { id: String(d._id), planId: d.planId, status: d.status, assignedAt: iso(d.assignedAt), doc: d };
-    const picked = daysOfDoc(d);
-    if (!picked) return [{ ...base, fromDate: businessDayOf(d.fromDate), toDate: businessDayOf(d.toDate) }];
-    const stretches = [];
-    for (const day of picked) {
-      const last = stretches[stretches.length - 1];
-      if (last && addCalendarDays(last.toDate, 1) === day) last.toDate = day;
-      else stretches.push({ ...base, fromDate: day, toDate: day });
-    }
-    return stretches;
-  });
-  // What the member saw on each day, by the same rule as the day lookup.
-  const schedule = buildSchedule(runs.filter((r) => !notStarted(r.doc)));
+  // One page of logical plans (planId), in Mongo: each plan's last covered
+  // day and the assignedAt of its latest run, then newest first. Members'
+  // History lists finished plans only; a coach also sees current and
+  // upcoming ones (includeCurrent). selectedDates always start on fromDate and
+  // end on toDate (schema), so toDate is a document's last day.
+  const [result] = await DietPlan.aggregate([
+    { $match: listedScope },
+    { $project: { planId: 1, fromDate: 1, toDate: 1, assignedAt: 1 } },
+    { $sort: { toDate: -1, fromDate: 1, _id: 1 } },
+    { $group: { _id: '$planId', last: { $first: '$toDate' }, assignedAt: { $first: '$assignedAt' } } },
+    { $addFields: { latestDate: { $dateToString: { format: '%Y-%m-%d', date: '$last', timezone: env.businessTimezone } } } },
+    ...(includeCurrent ? [] : [{ $match: { latestDate: { $lt: today } } }]),
+    { $sort: { latestDate: -1, assignedAt: -1, _id: -1 } },
+    { $facet: { items: [{ $skip: paging.skip }, { $limit: paging.pageSize }], total: [{ $count: 'n' }] } },
+  ]);
+  const planIds = result.items.map((i) => i._id);
+  const total = result.total[0]?.n ?? 0;
+  const client = { id: String(user._id), name: user.profile?.name ?? null };
+  if (!planIds.length) return { client, today, plans: [], pagination: pageMeta(paging.page, paging.pageSize, total) };
+
+  // Only this page's documents, and only what the list shows: the meals'
+  // frozen nutrition (for totals), never the foods themselves.
+  const docs = await DietPlan.find({ ...listedScope, planId: { $in: planIds } }, HISTORY_FIELDS).populate(POPULATE[0]).lean();
+  const runs = docs.flatMap(runsOf);
+  // What the member saw on each day of this page's span, by the same rule as
+  // the day lookup: every seen plan overlapping the span competes for its days.
+  const from = new Date(Math.min(...docs.map((d) => new Date(d.fromDate).getTime())));
+  const to = new Date(Math.max(...docs.map((d) => new Date(d.toDate).getTime())));
+  const rivals = await DietPlan.find(
+    { ...seenScope, fromDate: { $lte: to }, toDate: { $gte: from } },
+    { planId: 1, status: 1, fromDate: 1, toDate: 1, selectedDates: 1, assignedAt: 1 },
+  ).lean();
+  const schedule = buildSchedule(rivals.flatMap(runsOf));
 
   const groups = new Map();
-  for (const r of runs) groups.set(r.planId, [...(groups.get(r.planId) ?? []), r]);
+  for (const r of runs) {
+    if (!groups.has(r.planId)) groups.set(r.planId, []);
+    groups.get(r.planId).push(r);
+  }
 
   const plans = [];
-  for (const [planId, group] of groups) {
+  for (const planId of planIds) {
+    const group = groups.get(planId);
+    if (!group) continue;
     group.sort((a, b) => a.fromDate.localeCompare(b.fromDate));
     const latestDate = group.reduce((max, r) => (r.toDate > max ? r.toDate : max), group[0].toDate);
-    // Members' History lists finished plans only; a coach also sees the current
-    // and upcoming ones (includeCurrent).
-    if (latestDate >= today && !includeCurrent) continue;
     const earliestDate = group[0].fromDate;
     const period = latestDate < today ? 'past' : earliestDate > today ? 'upcoming' : 'current';
 
@@ -389,8 +448,7 @@ export const getDietPlanHistoryForUser = async (userId, { today = businessDayOf(
     });
   }
 
-  plans.sort((a, b) => b.latestDate.localeCompare(a.latestDate) || (b.assignedAt ?? '').localeCompare(a.assignedAt ?? '') || b.planId.localeCompare(a.planId));
-  return { client: { id: String(user._id), name: user.profile?.name ?? null }, today, plans };
+  return { client, today, plans, pagination: pageMeta(paging.page, paging.pageSize, total) };
 };
 
 /**
@@ -424,8 +482,10 @@ export const getDietPlanHistoryForCoach = async (coachUserId, enrollmentId, opti
  * so a plan a newer one replaced on every day can still be inspected. Read
  * only; the plan is returned exactly as stored, never changed or reactivated.
  */
-export const getDietPlanByIdForCoach = async (coachUserId, enrollmentId, dietPlanId, { today = businessDayOf(new Date()) } = {}) => {
+export const getDietPlanByIdForCoach = async (coachUserId, enrollmentId, dietPlanId, { today: givenToday, now = new Date() } = {}) => {
   const clientId = await clientOfCoachEnrollment(coachUserId, enrollmentId);
+  // past / current / upcoming against the client's own day.
+  const today = givenToday ?? userToday(now, await timezoneOfUserId(clientId, now));
   const doc = mongoose.isValidObjectId(dietPlanId)
     ? await DietPlan.findOne({ _id: dietPlanId, clientId }).populate(POPULATE).lean()
     : null;
@@ -604,13 +664,27 @@ export const createDietPlanForAdmin = (adminUserId, enrollmentId, input, { now }
  * total, so pages and counts are of the matches.
  *
  * Only what the list shows: no meals, no client, no enrollment. Paged by
- * page/pageSize like the coach's client list. Read-only.
+ * page, PAGE_SIZE (25) plans a page whatever size is asked. Read-only.
  */
 export const LIBRARY_MAX_SEARCH = 100;
 export const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
-export const LIBRARY_PAGE_SIZE = 20;
-export const LIBRARY_MAX_PAGE_SIZE = 50;
+/**
+ * page / pageSize of a paged coach or member list: a malformed value (not a
+ * positive integer) is a 400; any size asked for is served as PAGE_SIZE, so
+ * an older client asking for 20 or 50 still gets the standard page.
+ */
+export const libraryPage = (page, pageSize) => {
+  const parse = (value, label) => {
+    if (value === undefined) return 1;
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a positive integer`);
+    return n;
+  };
+  parse(pageSize, 'pageSize');
+  const pageNo = Math.min(parse(page, 'page'), MAX_PAGE);
+  return { page: pageNo, pageSize: PAGE_SIZE, skip: (pageNo - 1) * PAGE_SIZE };
+};
 
 export const coachOfUser = async (coachUserId) => {
   const coach = await Coach.findOne({ userId: coachUserId }, { _id: 1 }).lean();
@@ -628,16 +702,9 @@ export const coachNames = async (coachIds) => {
 
 export const listDietPlanLibraryForCoach = async (coachUserId, { scope, page, pageSize, search } = {}) => {
   if (scope !== 'you' && scope !== 'all') throw badRequest(ERROR_CODES.VALIDATION_ERROR, "scope must be 'you' or 'all'");
-  const parse = (value, fallback, label) => {
-    if (value === undefined) return fallback;
-    const n = Number(value);
-    if (!Number.isInteger(n) || n < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a positive integer`);
-    return n;
-  };
   const term = typeof search === 'string' ? search.trim() : '';
   if (term.length > LIBRARY_MAX_SEARCH) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `search must be at most ${LIBRARY_MAX_SEARCH} characters`);
-  const pageNo = parse(page, 1, 'page');
-  const size = Math.min(parse(pageSize, LIBRARY_PAGE_SIZE, 'pageSize'), LIBRARY_MAX_PAGE_SIZE);
+  const paging = libraryPage(page, pageSize);
   const coach = await coachOfUser(coachUserId);
 
   const match = { status: 'active' };
@@ -646,19 +713,26 @@ export const listDietPlanLibraryForCoach = async (coachUserId, { scope, page, pa
     match.createdBy = { $in: [new mongoose.Types.ObjectId(String(coachUserId)), null] };
   }
   if (term !== '') match.name = { $regex: escapeRegex(term), $options: 'i' };
+  // Scope and search match first (indexable), then only the four fields the
+  // group needs travel on - never meals.
+  // ponytail: the $group + computed-date sort still runs over every matching
+  // document per page (ALL = the whole active collection); upgrade path is a
+  // stored per-plan createdOn with an index, or a keyset cursor on
+  // (createdOn, planId) - see the index proposals.
   const [result] = await DietPlan.aggregate([
     { $match: match },
+    { $project: { planId: 1, name: 1, coachId: 1, createdOn: { $ifNull: ['$legacy.createDate', '$createdAt'] } } },
     {
       $group: {
         _id: '$planId',
         name: { $first: '$name' },
         coachId: { $first: '$coachId' },
-        createdOn: { $min: { $ifNull: ['$legacy.createDate', '$createdAt'] } },
+        createdOn: { $min: '$createdOn' },
       },
     },
-    // planId breaks ties, so pages never repeat or skip a plan.
+    // planId (the group key, unique) breaks ties, so pages never repeat or skip a plan.
     { $sort: { createdOn: -1, _id: -1 } },
-    { $facet: { items: [{ $skip: (pageNo - 1) * size }, { $limit: size }], total: [{ $count: 'n' }] } },
+    { $facet: { items: [{ $skip: paging.skip }, { $limit: paging.pageSize }], total: [{ $count: 'n' }] } },
   ]);
   const items = result.items;
   const total = result.total[0]?.n ?? 0;
@@ -671,7 +745,7 @@ export const listDietPlanLibraryForCoach = async (coachUserId, { scope, page, pa
       createdOn: iso(i.createdOn),
       coach: i.coachId ? { id: String(i.coachId), name: names.get(String(i.coachId)) ?? null } : null,
     })),
-    pagination: { page: pageNo, pageSize: size, total, hasMore: pageNo * size < total },
+    pagination: pageMeta(paging.page, paging.pageSize, total),
   };
 };
 
@@ -686,13 +760,19 @@ export const getDietPlanLibraryItemForCoach = async (coachUserId, planId) => {
   await coachOfUser(coachUserId);
   const missing = () => notFound(ERROR_CODES.DIET_PLAN_NOT_FOUND, 'Diet plan not found');
   if (typeof planId !== 'string' || planId.trim() === '' || planId.length > 100) throw missing();
-  const docs = await DietPlan.find({ planId, status: 'active' }).sort({ assignedAt: -1 }).lean();
-  if (!docs.length) throw missing();
-  const { views } = await toViews([docs[0]], businessDayOf(new Date()), coachUserId);
-  const createdOn = docs.reduce((min, d) => {
-    const t = d.legacy?.createDate ?? d.createdAt;
-    return t && (!min || t < min) ? t : min;
-  }, null);
+  // The newest assignment for its contents, and the oldest date via $min - never
+  // every full assigned document of a widely used plan.
+  const [latest, [first] = []] = await Promise.all([
+    DietPlan.findOne({ planId, status: 'active' }).sort({ assignedAt: -1, _id: -1 }).lean(),
+    DietPlan.aggregate([
+      { $match: { planId, status: 'active' } },
+      { $group: { _id: null, createdOn: { $min: { $ifNull: ['$legacy.createDate', '$createdAt'] } } } },
+    ]),
+  ]);
+  if (!latest) throw missing();
+  const docs = [latest];
+  const { views } = await toViews(docs, businessDayOf(new Date()), coachUserId);
+  const createdOn = first?.createdOn ?? null;
   const names = await coachNames([docs[0].coachId]);
   return {
     dietPlan: {

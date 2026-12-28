@@ -317,13 +317,12 @@ test('library: YOU is the coach\'s own, ALL is everyone\'s; search by name, any 
   assert.deepEqual(await names('?scope=all&search=zzz'), []);
 
   const first = await lib('?scope=all&pageSize=2');
-  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 2, total: 5, hasMore: true });
+  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 5, totalPages: 1, hasMore: false }, 'any size is 25');
   const item = first.body.data.items[1];
   assert.deepEqual(Object.keys(item).sort(), ['coach', 'counts', 'createdOn', 'name', 'planId']);
   assert.deepEqual(item.coach, { id: String(coach._id), name: 'Prajwal' });
   assert.deepEqual(item.counts, { blocks: 2, exercises: 3 });
-  const second = await lib('?scope=all&pageSize=2&page=2');
-  assert.deepEqual(second.body.data.items.map((i) => i.name), ['PUSH power', 'Push Day A']);
+  assert.deepEqual((await lib('?scope=all&page=2')).body.data.items, []);
 
   assert.equal((await lib('?scope=mine')).status, 400);
   assert.equal((await lib('?scope=you', member)).status, 403);

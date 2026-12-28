@@ -1,4 +1,5 @@
-import { getMemberCoach, listMemberEnrollments } from '../services/member-enrollment.service.js';
+import { getMemberCoach, listMemberEnrollments, listMemberEnrollmentsPage } from '../services/member-enrollment.service.js';
+import { validatePageQuery } from '../validators/cart.validator.js';
 import { planStatusOf } from '../services/plan-lifecycle.service.js';
 
 /**
@@ -9,10 +10,19 @@ import { planStatusOf } from '../services/plan-lifecycle.service.js';
  * no parameter with which one member could ask for another's purchases.
  */
 
-/** GET /api/users/me/enrollments - every plan the member has bought, newest first. */
+/**
+ * GET /api/users/me/enrollments - every plan the member has bought, newest
+ * first. With `?page=` it is My Orders' paged list instead: 25 rows a page plus
+ * `pagination`, and no `current` (the unpaged read stays the source for it).
+ */
 export const getMyEnrollments = async (req, res, next) => {
   try {
-    const result = await listMemberEnrollments(req.user._id);
+    if (req.query.page !== undefined) {
+      const result = await listMemberEnrollmentsPage(req.user._id, validatePageQuery(req.query), new Date(), req.timezone);
+      res.status(200).json({ success: true, data: result });
+      return;
+    }
+    const result = await listMemberEnrollments(req.user._id, new Date(), req.timezone);
     res.status(200).json({
       success: true,
       data: {
@@ -34,7 +44,7 @@ export const getMyEnrollments = async (req, res, next) => {
  */
 export const getMyCoach = async (req, res, next) => {
   try {
-    const result = await getMemberCoach(req.user._id);
+    const result = await getMemberCoach(req.user._id, new Date(), req.timezone);
     res.status(200).json({
       success: true,
       data: { coach: result?.coach ?? null, enrollment: result?.enrollment ?? null },
@@ -51,7 +61,7 @@ export const getMyCoach = async (req, res, next) => {
  */
 export const getMyPlanStatus = async (req, res, next) => {
   try {
-    res.status(200).json({ success: true, data: { planStatus: await planStatusOf(req.user._id) } });
+    res.status(200).json({ success: true, data: { planStatus: await planStatusOf(req.user._id, new Date(), req.timezone) } });
   } catch (error) {
     next(error);
   }

@@ -393,7 +393,9 @@ test('the list joins user data and searches by name, email, phone and specializa
   assert.deepEqual(await names('search=%2B91%2098765'), ['Asha Rao']);
   assert.deepEqual(await names('search=powerlift'), ['Vikram Shah']);
   assert.deepEqual(await names('status=inactive'), ['Vikram Shah']);
-  assert.deepEqual(await names('pageSize=1&page=2&sortKey=createdAt&sortDir=asc'), ['Vikram Shah']);
+  // pageSize=1 is clamped to the standard 25, so page 2 is empty and page 1 has both.
+  assert.deepEqual(await names('pageSize=1&page=1&sortKey=createdAt&sortDir=asc'), ['Asha Rao', 'Vikram Shah']);
+  assert.deepEqual(await names('pageSize=1&page=2&sortKey=createdAt&sortDir=asc'), []);
 
   const bad = await server.request('GET', '/api/admin/coaches?status=deleted', { token: adminToken });
   assert.equal(bad.status, 400);

@@ -62,10 +62,6 @@ const body = (overrides = {}, payment = {}) => ({
   planId: String(plan._id),
   coachId: String(coach._id),
   enrollDate: '2026-10-01',
-  // Undated by default: a member can hold several bought plans, but only one
-  // started plan's days at a time (tests that need dates pass them).
-  startDate: null,
-  endDate: null,
   couponId: null,
   ...overrides,
   payment: { method: 'cash', amount: 4999, paymentDate: '2026-10-01', referenceId: null, notes: null, ...payment },
@@ -104,7 +100,7 @@ after(async () => {
 // --- creation --------------------------------------------------------------------------
 
 test('1, 22, 26, 27, 29. an admin records a cash enrollment in the existing enrolledclients collection', async () => {
-  const res = await create(body({ startDate: '2026-10-02', endDate: '2026-12-24' }, { notes: 'Cash collected at the studio', referenceId: 'RCPT-1' }));
+  const res = await create(body({}, { notes: 'Cash collected at the studio', referenceId: 'RCPT-1' }));
   assert.equal(res.status, 201, JSON.stringify(res.body));
   const { enrolledClient, pricing } = res.body.data;
 
@@ -138,9 +134,11 @@ test('1, 22, 26, 27, 29. an admin records a cash enrollment in the existing enro
 
   // Dates are India calendar days, stored like every migrated enrollment.
   assert.equal(doc.enrollDate.toISOString(), istDay('2026-10-01'));
-  assert.equal(doc.startDate.toISOString(), istDay('2026-10-02'));
-  assert.equal(doc.endDate.toISOString(), istDay('2026-12-24'));
-  assert.equal(doc.hasStarted, true);
+  // Admin only enrolls: Pending, no plan dates until the coach presses Start Plan.
+  assert.equal(doc.startDate, null);
+  assert.equal(doc.endDate, null);
+  assert.equal(doc.startedAt ?? null, null);
+  assert.equal(doc.hasStarted, false);
 
   // Response carries what the success screen and Client Details need.
   assert.equal(enrolledClient.client.id, String(member._id));
@@ -149,7 +147,8 @@ test('1, 22, 26, 27, 29. an admin records a cash enrollment in the existing enro
   assert.equal(enrolledClient.source, 'admin_manual');
   assert.equal(enrolledClient.createdBy, String(admin._id));
   assert.equal(enrolledClient.payment.method, 'cash');
-  assert.equal(enrolledClient.status, 'active');
+  assert.equal(enrolledClient.status, 'not_started');
+  assert.equal(enrolledClient.isCurrent, false);
   assert.deepEqual(pricing, { originalAmount: 4999, discountPercent: 0, discountAmount: 0, finalAmount: 4999, amountReceived: 4999, difference: 0 });
 });
 
@@ -212,36 +211,27 @@ test('9. enrollDate is required and must be a real calendar day', async () => {
   assert.equal(await EnrolledClient.countDocuments(), 0);
 });
 
-test('10-12. start and end dates are optional; hasStarted follows the start date', async () => {
-  const none = await create(body({ startDate: null, endDate: null }));
-  assert.equal(none.status, 201);
-  let doc = await stored(none.body.data.enrolledClient.id);
-  assert.equal(doc.startDate, null);
-  assert.equal(doc.endDate, null);
-  assert.equal(doc.hasStarted, false);
-  assert.equal(none.body.data.enrolledClient.status, 'not_started');
-
-  const omitted = body();
-  delete omitted.startDate;
-  delete omitted.endDate;
-  assert.equal((await create(omitted)).status, 201);
-
-  const startOnly = await create(body({ startDate: '2026-10-02', endDate: null }));
-  assert.equal(startOnly.status, 201);
-  doc = await stored(startOnly.body.data.enrolledClient.id);
-  assert.equal(doc.startDate.toISOString(), istDay('2026-10-02'));
-  assert.equal(doc.endDate, null);
-  assert.equal(doc.hasStarted, true);
-
-  const both = await create(body({ startDate: '2026-10-02', endDate: '2026-10-02' })); // same day is fine
-  assert.equal(both.status, 201);
-});
-
-test('13. an end date before the start date is refused', async () => {
-  const res = await create(body({ startDate: '2026-10-10', endDate: '2026-10-09' }));
-  assert.equal(res.status, 400);
-  assert.match(res.body.error.message, /endDate must be on or after startDate/);
+test('10-13. the admin cannot set plan dates: startDate / endDate are refused, even empty, and nothing is written', async () => {
+  const attempts = [
+    { startDate: '2026-10-02', endDate: '2026-12-24' },
+    { startDate: '2026-10-02' },
+    { endDate: '2026-12-24' },
+    { startDate: null, endDate: null },
+    { startDate: '', endDate: '' },
+    { startDate: '2026-10-10', endDate: '2026-10-09' },
+  ];
+  for (const extra of attempts) {
+    const res = await create(body(extra));
+    assert.equal(res.status, 400, JSON.stringify(extra));
+    assert.equal(res.body.error.code, 'VALIDATION_ERROR');
+    assert.match(res.body.error.message, /Field\(s\) not accepted: (startDate|endDate)/);
+  }
+  // Nor can the other start fields be smuggled in.
+  for (const extra of [{ hasStarted: true }, { startedAt: '2026-10-01T10:00:00Z' }, { status: 'active' }]) {
+    assert.equal((await create(body(extra))).status, 400, JSON.stringify(extra));
+  }
   assert.equal(await EnrolledClient.countDocuments(), 0);
+  assert.equal(await mongoose.connection.collection('planstartlocks').findOne({ _id: member._id }), null, 'no plan lock taken for the member');
 });
 
 // --- coupons and pricing -----------------------------------------------------------------
@@ -397,7 +387,7 @@ test('31. existing (migrated) enrollments are left exactly as they were', async 
 
 test('32-36. the new enrollment shows in Client Details and the Clients list, with plan, coach and coupon resolved', async () => {
   const res = await create(
-    body({ couponId: String(coupons.private20._id), startDate: '2026-10-02', endDate: '2026-12-24' }, { method: 'upi', referenceId: 'UTR555', amount: 4000 }),
+    body({ couponId: String(coupons.private20._id) }, { method: 'upi', referenceId: 'UTR555', amount: 4000 }),
   );
   const id = res.body.data.enrolledClient.id;
 
@@ -429,8 +419,10 @@ test('32-36. the new enrollment shows in Client Details and the Clients list, wi
   assert.deepEqual(await list(`?coachId=${coach._id}`), [id]);
   assert.deepEqual(await list(`?planId=${plan._id}`), [id]);
   assert.deepEqual(await list(`?couponId=${coupons.private20._id}`), [id]);
-  assert.deepEqual(await list('?status=active'), [id]);
-  assert.deepEqual(await list('?hasStarted=true'), [id]);
+  assert.deepEqual(await list('?status=not_started'), [id]);
+  assert.deepEqual(await list('?status=active'), []);
+  assert.deepEqual(await list('?hasStarted=false'), [id]);
+  assert.deepEqual(await list('?hasStarted=true'), []);
   assert.deepEqual(await list('?search=UTR555'), [id]);
   assert.deepEqual(await list('?search=Rahul'), [id]);
 });
@@ -466,49 +458,36 @@ test('priceAfterCoupon follows the legacy integer rule', () => {
   assert.equal(priceAfterCoupon(4999, 100).finalAmount, 0);
 });
 
-// --- one plan at a time -----------------------------------------------------------------
+// --- one plan at a time ------------------------------------------------------------------
 
-test('a dated manual enrollment that meets another started plan of the member is refused (409 PLAN_OVERLAP); history and undated ones are fine', async () => {
-  assert.equal((await create(body({ startDate: '2026-10-02', endDate: '2026-12-24' }))).status, 201);
-  const overlapping = await create(body({ startDate: '2026-12-24', endDate: '2027-03-01' }));
-  assert.equal(overlapping.status, 409, JSON.stringify(overlapping.body));
-  assert.equal(overlapping.body.error.code, 'PLAN_OVERLAP');
-  assert.equal(await EnrolledClient.countDocuments({ userId: member._id }), 1, 'nothing written');
-
-  assert.equal((await create(body({ startDate: '2026-01-01', endDate: '2026-03-31' }))).status, 201, 'an earlier cycle (history)');
-  assert.equal((await create(body({ startDate: null, endDate: null }))).status, 201, 'bought, not started');
-
-  // A coach-started plan counts from its Start day (immediate access).
-  await EnrolledClient.updateOne(
-    { userId: member._id, startDate: null },
-    { $set: { hasStarted: true, startedAt: new Date(istDay('2027-01-09')), startDate: new Date(istDay('2027-01-10')), endDate: new Date(istDay('2027-04-03')) } },
-  );
-  const onStartDay = await create(body({ startDate: '2026-12-25', endDate: '2027-01-09' }));
-  assert.equal(onStartDay.status, 409);
-  assert.equal((await create(body({ startDate: '2026-12-25', endDate: '2027-01-08' }))).status, 201, 'the days between');
+test('a member with a live coach-started plan can still be enrolled again: the new one waits, Pending, untouched', async () => {
+  const live = await EnrolledClient.create({
+    userId: member._id, planId: plan._id, coachId: coach._id, enrollDate: new Date(istDay('2026-09-01')),
+    hasStarted: true, startedAt: new Date(istDay('2026-09-01')), startDate: new Date(istDay('2026-09-02')), endDate: new Date(istDay('2026-11-24')),
+    payment: { amount: 4999, status: 'Success', transactionId: 'pay_live_1' },
+  });
+  const res = await create();
+  assert.equal(res.status, 201, JSON.stringify(res.body));
+  const doc = await stored(res.body.data.enrolledClient.id);
+  assert.deepEqual([doc.hasStarted, doc.startDate, doc.endDate], [false, null, null]);
+  const after = await EnrolledClient.findById(live._id).lean();
+  assert.equal(after.hasStarted, true, 'the live plan is not touched');
+  assert.equal(after.endDate.toISOString(), istDay('2026-11-24'));
 });
 
-test('a dated manual enrollment for an unknown member is 404 and leaves no plan-start lock behind', async () => {
-  const lockOf = (id) => mongoose.connection.collection('planstartlocks').findOne({ _id: new mongoose.Types.ObjectId(String(id)) });
-  const unknownId = new mongoose.Types.ObjectId();
-  const unknown = await create(body({ userId: String(unknownId), startDate: '2026-10-02', endDate: '2026-12-24' }));
-  assert.equal(unknown.status, 404, JSON.stringify(unknown.body));
-  assert.equal(await lockOf(unknownId), null);
-  // A real member's dated enrollment takes their one lock document.
-  assert.equal((await create(body({ startDate: '2026-10-02', endDate: '2026-12-24' }))).status, 201);
-  assert.ok(await lockOf(member._id));
-});
-
-test('admin rows: isCurrent follows the plan-access rule - not a plan dated ahead without a coach Start', async () => {
+test('admin rows: isCurrent follows the plan-access rule for existing dated records (history) - not a plan dated ahead without a coach Start', async () => {
   const listed = async () => (await server.request('GET', `/api/admin/enrolled-clients?userId=${member._id}`, { token: adminToken })).body.data.enrolledClients[0];
-  // The list reads the real clock: dates far from any real today.
-  const ahead = await create(body({ startDate: '2030-01-01', endDate: '2030-03-25' }));
-  assert.equal(ahead.status, 201);
+  // An existing (e.g. migrated) record dated far from any real today, no coach Start.
+  const ahead = await EnrolledClient.create({
+    userId: member._id, planId: plan._id, coachId: coach._id, enrollDate: new Date(istDay('2026-10-01')),
+    hasStarted: true, startDate: new Date(istDay('2030-01-01')), endDate: new Date(istDay('2030-03-25')),
+    payment: { amount: 4999, status: 'Success', transactionId: 'pay_hist_1' },
+  });
   let row = await listed();
   assert.deepEqual([row.status, row.isCurrent], ['active', false], 'the legacy status says active; it is not current');
-  await EnrolledClient.updateOne({ _id: ahead.body.data.enrolledClient.id }, { $set: { startDate: new Date(istDay('2020-01-01')) } });
+  await EnrolledClient.updateOne({ _id: ahead._id }, { $set: { startDate: new Date(istDay('2020-01-01')) } });
   row = await listed();
   assert.equal(row.isCurrent, true, 'within its days');
-  await EnrolledClient.updateOne({ _id: ahead.body.data.enrolledClient.id }, { $set: { endDate: new Date(istDay('2020-03-24')) } });
+  await EnrolledClient.updateOne({ _id: ahead._id }, { $set: { endDate: new Date(istDay('2020-03-24')) } });
   assert.equal((await listed()).isCurrent, false, 'expired');
 });

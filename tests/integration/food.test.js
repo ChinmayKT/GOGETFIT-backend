@@ -111,26 +111,35 @@ test('a signed-in non-admin is refused with 403', async () => {
 
 // ─── list, pagination, search, filters, sorting ──────────────────────────────
 
-test('the list is paginated in MongoDB, never in the browser', async () => {
-  for (let i = 1; i <= 25; i += 1) await seedMigratedFood(i, { name: `Food ${String(i).padStart(2, '0')}` });
+test('the list is paginated in MongoDB, never in the browser: 25 a page', async () => {
+  await Food.insertMany(Array.from({ length: 60 }, (_, i) => ({
+    name: `Food ${String(i + 1).padStart(2, '0')}`, foodType: 'Vegetarian', servingUnit: 'Grams', servingQuantity: 100,
+    calories: 100, fat: 1, carbs: 2, protein: 3, legacy: { source: 'gogetfit', foodId: i + 1 },
+  })));
 
   const first = await list('?page=1&pageSize=10');
   assert.equal(first.status, 200);
-  assert.equal(first.body.data.foods.length, 10);
-  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 10, total: 25, totalPages: 3 });
+  assert.equal(first.body.data.foods.length, 25, 'a smaller pageSize is still 25');
+  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 60, totalPages: 3, hasMore: true });
 
-  const last = await list('?page=3&pageSize=10');
-  assert.equal(last.body.data.foods.length, 5);
+  const last = await list('?page=3');
+  assert.equal(last.body.data.foods.length, 10);
+  assert.equal(last.body.data.pagination.hasMore, false);
 
   // The alias the task's examples use works too.
   const aliased = await list('?page=1&limit=10');
-  assert.equal(aliased.body.data.foods.length, 10);
+  assert.equal(aliased.body.data.foods.length, 25);
+
+  const seen = [];
+  for (const page of [1, 2, 3]) seen.push(...(await list(`?page=${page}`)).body.data.foods.map((f) => f.id));
+  assert.equal(new Set(seen).size, 60, 'every food once across the pages');
 });
 
-test('page size is capped so one request cannot pull the whole collection', async () => {
+test('page size is clamped to 25 so one request cannot pull the whole collection', async () => {
   await seedMigratedFood(1);
   const res = await list('?pageSize=5000');
-  assert.equal(res.body.data.pagination.pageSize, 100);
+  assert.equal(res.status, 200);
+  assert.equal(res.body.data.pagination.pageSize, 25);
 });
 
 test('search matches name and brand, case-insensitively, across the collection', async () => {
@@ -145,11 +154,14 @@ test('search matches name and brand, case-insensitively, across the collection',
   const upper = await list('?search=MILKY');
   assert.deepEqual(upper.body.data.foods.map((f) => f.name), ['Paneer']);
 
-  // Search is not applied to the current page only: page 2 of a 1-per-page
-  // search still reports the full match count.
-  const paged = await list('?search=milk&pageSize=1&page=2');
-  assert.equal(paged.body.data.pagination.total, 2);
-  assert.equal(paged.body.data.foods.length, 1);
+  // Search is not applied to the current page only: with 30 more milks the
+  // search reports the full match count and page 2 holds the rest.
+  await Food.insertMany(Array.from({ length: 30 }, (_, i) => ({
+    name: `Milk ${i}`, foodType: 'Vegetarian', servingUnit: 'Grams', servingQuantity: 100, calories: 1, fat: 1, carbs: 1, protein: 1,
+  })));
+  const paged = await list('?search=milk&page=2');
+  assert.equal(paged.body.data.pagination.total, 32);
+  assert.equal(paged.body.data.foods.length, 7);
 });
 
 test('regex metacharacters in the search term are never executed; brackets are punctuation', async () => {

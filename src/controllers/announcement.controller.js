@@ -1,4 +1,5 @@
 import { headerPlatformOf } from '../services/app-activity.service.js';
+import { DEFAULT_USER_TIMEZONE } from '../utils/user-timezone.js';
 import {
   announcementAnalytics,
   createAnnouncement,
@@ -37,6 +38,12 @@ const ok = (res, data, status = 200, message) =>
 
 /** The member's platform: the session's (named at login), else the X-App-Platform header. */
 const platformOf = (req) => req.auth?.session?.platform ?? headerPlatformOf(req);
+
+/**
+ * The member's zone (set by requireAuth from X-Timezone / the stored zone):
+ * local-time announcements and their oncePerDay day follow it.
+ */
+const timezoneOf = (req) => req.timezone ?? DEFAULT_USER_TIMEZONE;
 
 // --- admin -----------------------------------------------------------------------
 
@@ -104,12 +111,12 @@ export const getAnnouncementAnalytics = handle(async (req, res) => {
 /** GET /api/announcements/active?sessionId */
 export const getActiveAnnouncements = handle(async (req, res) => {
   const { sessionId } = validateActiveQuery(req.query);
-  ok(res, { announcements: await listActiveAnnouncements(req.user._id, platformOf(req), sessionId) });
+  ok(res, { announcements: await listActiveAnnouncements(req.user._id, platformOf(req), sessionId, timezoneOf(req)) });
 });
 
 /** POST /api/announcements/:id/events { eventId, type, sessionId } */
 export const postAnnouncementEvent = handle(async (req, res) => {
   const input = validateAnnouncementEvent(req.body);
-  const result = await recordAnnouncementEvent(req.user._id, req.params.id, input, platformOf(req));
+  const result = await recordAnnouncementEvent(req.user._id, req.params.id, input, platformOf(req), timezoneOf(req));
   ok(res, result, result.recorded ? 201 : 200);
 });

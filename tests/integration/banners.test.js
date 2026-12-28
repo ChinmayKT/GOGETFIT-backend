@@ -258,9 +258,12 @@ test('search, status filter and paging', async () => {
   assert.deepEqual((await get('status=inactive')).banners.map((b) => b.name), ['diwali coach']);
   assert.deepEqual((await get('status=active')).banners.map((b) => b.name), ['Diwali Offer', 'New Year']);
   assert.deepEqual((await get('search=.*')).banners, [], 'search text is never a pattern');
-  const page2 = await get('page=2&pageSize=2');
-  assert.deepEqual(page2.banners.map((b) => b.name), ['New Year']);
-  assert.equal(page2.pagination.total, 3);
+  // Every page is 25: pageSize=2 is ignored, so all 3 fit on page 1 and page 2 is empty.
+  const page1 = await get('page=1&pageSize=2');
+  assert.deepEqual(page1.banners.map((b) => b.name), ['diwali coach', 'Diwali Offer', 'New Year']);
+  assert.deepEqual(page1.pagination, { page: 1, pageSize: 25, limit: 25, total: 3, totalPages: 1, hasMore: false });
+  assert.deepEqual((await get('page=2')).banners, []);
+  assert.equal((await server.request('GET', '/api/admin/banners?pageSize=1000', { token: adminToken })).status, 200, 'clamped, not refused');
   assert.equal((await server.request('GET', '/api/admin/banners?status=live', { token: adminToken })).status, 400);
 });
 

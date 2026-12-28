@@ -9,6 +9,7 @@ import {
 } from '../services/workout.service.js';
 import { removeWorkoutMedia, setWorkoutMedia } from '../services/workout-media.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
+import { pageMeta } from '../utils/pagination.js';
 import {
   validateCreateWorkout,
   validateUpdateWorkout,
@@ -25,12 +26,8 @@ export const getWorkouts = async (req, res, next) => {
       success: true,
       data: {
         workouts: result.rows,
-        pagination: {
-          page: result.page,
-          pageSize: result.pageSize,
-          total: result.total,
-          totalPages: result.totalPages,
-        },
+        // page, pageSize, total, totalPages as before, plus limit and hasMore.
+        pagination: pageMeta(result.page, result.pageSize, result.total),
       },
     });
   } catch (error) {

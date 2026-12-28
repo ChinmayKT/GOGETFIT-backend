@@ -8,7 +8,7 @@ import { ACTOR_COACH, getDietPlanCreateData } from '../services/diet-plan-create
 import { startPlanForCoach, stopPlanForCoach } from '../services/plan-lifecycle.service.js';
 import { getSubmittedQuestionnaireForCoach, listSubmittedQuestionnairesForCoach } from '../services/questionnaire.service.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
-import { validateMemberCoachListQuery } from '../validators/coach.validator.js';
+import { validateCoachClientsQuery } from '../validators/coach.validator.js';
 
 /**
  * POST /api/coach/enrollments/:enrollmentId/start - the coach starts one of
@@ -56,7 +56,8 @@ export const getDashboard = async (req, res, next) => {
  */
 export const getNeedsAttention = async (req, res, next) => {
   try {
-    const result = await getNeedsAttentionForCoachUser(req.user._id);
+    // 25 members a page (?page=); `count` is the whole list.
+    const result = await getNeedsAttentionForCoachUser(req.user._id, new Date(), req.query);
     if (!result) throw notFound(ERROR_CODES.COACH_NOT_FOUND, 'You do not have a coach profile');
     res.status(200).json({ success: true, data: result });
   } catch (error) {
@@ -73,9 +74,9 @@ export const getNeedsAttention = async (req, res, next) => {
  */
 export const getClients = async (req, res, next) => {
   try {
-    // page/pageSize/search only; a coachId in the query is not among them and is
-    // therefore ignored rather than honoured.
-    const query = validateMemberCoachListQuery(req.query);
+    // page/pageSize/search/status/sort only; a coachId in the query is not
+    // among them and is therefore ignored rather than honoured.
+    const query = validateCoachClientsQuery(req.query);
     const clients = await getClientsForCoachUser(req.user._id, query);
     if (!clients) throw notFound(ERROR_CODES.COACH_NOT_FOUND, 'You do not have a coach profile');
     res.status(200).json({ success: true, data: clients });

@@ -5,14 +5,13 @@ import CartItem from '../models/cart-item.model.js';
 import User from '../models/user.model.js';
 import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js';
 import { traced } from '../logging/index.js';
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * Callback Requests. Identity, phone and products all come from the database
  * (the token's user and their active cart) - never from the request body.
  */
 
-export const DEFAULT_PAGE_SIZE = 20;
-export const MAX_PAGE_SIZE = 100;
 export const PENDING_MESSAGE = 'Your callback request has been received. Our team will contact you in 2-3 working days.';
 export const ELIGIBLE_MESSAGE = 'You can request a callback.';
 const ADMIN_PENDING_MESSAGE = 'This customer already has a pending callback request.';
@@ -198,14 +197,13 @@ export const buildCallRequestFilter = ({ search, productId, preferredTime, statu
 };
 
 export const listCallRequests = async (params = {}) => {
-  const page = params.page ?? 1;
-  const pageSize = Math.min(params.pageSize ?? DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
   const filter = buildCallRequestFilter(params);
 
   const [docs, total, counts] = await Promise.all([
     CallRequest.find(filter)
       .sort({ requestedAt: -1, _id: -1 })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .lean(),
     CallRequest.countDocuments(filter),
@@ -217,10 +215,7 @@ export const listCallRequests = async (params = {}) => {
   const names = await loadActorNames(docs);
   return {
     items: docs.map((doc) => toCallRequest(doc, names)),
-    page,
-    pageSize,
-    total,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
     summary: {
       total: (byStatus.NOT_DONE ?? 0) + (byStatus.DONE ?? 0),
       notDone: byStatus.NOT_DONE ?? 0,

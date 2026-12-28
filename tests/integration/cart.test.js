@@ -300,6 +300,38 @@ test('a successful purchase creates exactly one enrollment and empties the item 
   assert.equal(await EnrolledClient.countDocuments({ userId: member._id }), 1);
 });
 
+test('a cart line shows the coach\'s real clients-coached count, the same as GET /coaches, and it updates after a purchase', async () => {
+  const coachCount = async () => {
+    const res = await server.request('GET', `/api/coaches/${coach._id}`, { token: memberToken });
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    return res.body.data.coach.profile.clientsCoachedCount;
+  };
+  const cartCount = async (token = memberToken) => (await getCart(token)).body.data.items[0].coach.profile.clientsCoachedCount;
+
+  const added = await addToCart({ coachId: String(coach._id), planId: String(plan._id) });
+  // No enrollments yet: a real zero, never an invented figure.
+  assert.equal(added.body.data.item.coach.profile.clientsCoachedCount, 0);
+  assert.equal(await cartCount(), 0);
+  assert.equal(await coachCount(), 0);
+
+  // Another member buys from this coach: the count becomes 1 everywhere.
+  const theirs = await addToCart({ coachId: String(coach._id), planId: String(plan._id) }, otherToken);
+  assert.equal((await purchase(theirs.body.data.item.id, { paymentReference: 'pay_cc_0001' }, otherToken)).status, 201);
+  assert.equal(await cartCount(), 1);
+  assert.equal(await coachCount(), 1);
+
+  // The same member buying again is still one client: distinct people, not purchases.
+  const again = await addToCart({ coachId: String(coach._id), planId: String(plan._id) }, otherToken);
+  assert.equal((await purchase(again.body.data.item.id, { paymentReference: 'pay_cc_0002' }, otherToken)).status, 201);
+  assert.equal(await EnrolledClient.countDocuments({ coachId: coach._id }), 2);
+  assert.equal(await cartCount(), 1);
+
+  // A deleted enrollment no longer counts.
+  await EnrolledClient.updateMany({ coachId: coach._id }, { $set: { isDeleted: true } });
+  assert.equal(await cartCount(), 0);
+  assert.equal(await coachCount(), 0);
+});
+
 test('a failed purchase leaves the cart item in the cart (and in the database)', async () => {
   const added = await addToCart({ coachId: String(coach._id), planId: String(plan._id) });
   const id = added.body.data.item.id;

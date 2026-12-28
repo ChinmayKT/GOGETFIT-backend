@@ -7,6 +7,7 @@ import Coach from '../models/coach.model.js';
 import { TalkVideo } from '../models/talks.models.js';
 import { calendarDay } from '../utils/coupon-status.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { PAGE_SIZE, pageMeta, pageParams } from '../utils/pagination.js';
 import { assertValidImage } from '../utils/image.js';
 import { assertValidVideo, mp4DurationSeconds } from '../utils/video.js';
 import { assertBannerConsistent } from '../validators/banner.validator.js';
@@ -89,21 +90,27 @@ export const assertTargetExists = async (destination, targetId) => {
   }
 };
 
+/**
+ * The live carousel, in carousel order, at most PAGE_SIZE (25) banners: a
+ * curated carousel, not a paged list (approved exception). The app preloads
+ * every banner's media, so the cap also bounds that download.
+ * ponytail: a 26th live banner is not shown - fine for a hand-picked
+ * carousel; paging it would need a carousel that loads as it swipes.
+ */
 export const listPublicBanners = async () =>
-  (await Banner.find(liveFilter()).sort(ORDER).lean()).map(toPublicBanner);
+  (await Banner.find(liveFilter()).sort(ORDER).limit(PAGE_SIZE).lean()).map(toPublicBanner);
 
-export const listAdminBanners = async ({ search, status, page, pageSize }) => {
+/** One page (25) for the Admin Portal: search and status over every banner first, carousel order, _id last. */
+export const listAdminBanners = async ({ search, status, page: rawPage }) => {
   const match = {};
   if (search) match.name = new RegExp(escapeRegex(search), 'i');
   if (status) match.isActive = status === 'active';
+  const { page, pageSize, skip } = pageParams({ page: rawPage });
   const [rows, total] = await Promise.all([
-    Banner.find(match).sort(ORDER).skip((page - 1) * pageSize).limit(pageSize).lean(),
+    Banner.find(match).sort(ORDER).skip(skip).limit(pageSize).lean(),
     Banner.countDocuments(match),
   ]);
-  return {
-    banners: rows.map(toAdminBanner),
-    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
-  };
+  return { banners: rows.map(toAdminBanner), pagination: pageMeta(page, pageSize, total) };
 };
 
 export const getBannerById = async (id) => {

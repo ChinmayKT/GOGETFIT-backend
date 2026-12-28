@@ -20,6 +20,7 @@ import {
   validateAmbassadorListQuery,
   validateAnalyticsQuery,
   validateCommission,
+  validatePageQuery,
   validatePayout,
   validateReferralListQuery,
   validateRegister,
@@ -37,7 +38,7 @@ const handle = (fn) => async (req, res, next) => {
   }
 };
 
-const pagination = (r) => ({ page: r.page, pageSize: r.pageSize, total: r.total, totalPages: r.totalPages });
+const pagination = (r) => ({ page: r.page, pageSize: r.pageSize, total: r.total, totalPages: r.totalPages, hasMore: r.hasMore });
 
 // ─── member (the owner is always req.user) ───────────────────────────────────
 
@@ -67,6 +68,16 @@ export const getAdminAmbassadors = handle(async (req, res) => {
     ambassadorSummary(),
   ]);
   res.status(200).json({ success: true, data: { ambassadors: result.rows, pagination: pagination(result), summary } });
+});
+
+/** GET /api/admin/ambassadors/summary - the four summary cards alone (no list page). */
+export const getAdminAmbassadorSummary = handle(async (_req, res) => {
+  res.status(200).json({ success: true, data: { summary: await ambassadorSummary() } });
+});
+
+/** GET /api/admin/ambassadors/:id/referral-plans - the referral Plan filter's options alone. */
+export const getAdminAmbassadorReferralPlans = handle(async (req, res) => {
+  res.status(200).json({ success: true, data: { plans: await listAmbassadorReferralPlans(req.params.id) } });
 });
 
 /** GET /api/admin/ambassadors/:id */
@@ -117,9 +128,9 @@ export const getAdminAmbassadorPayouts = handle(async (req, res) => {
 
 /** GET /api/admin/ambassadors/:id/activity */
 export const getAdminAmbassadorActivity = handle(async (req, res) => {
-  const activity = await listAmbassadorActivity(req.params.id);
-  if (!activity) throw ambassadorNotFound();
-  res.status(200).json({ success: true, data: { activity } });
+  const result = await listAmbassadorActivity(req.params.id, validatePageQuery(req.query));
+  if (!result) throw ambassadorNotFound();
+  res.status(200).json({ success: true, data: { activity: result.rows, pagination: pagination(result) } });
 });
 
 /** GET /api/admin/ambassador-referrals/:id */

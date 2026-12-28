@@ -1,19 +1,21 @@
 import mongoose from 'mongoose';
 
-import env from '../config/env.js';
 import { WEEKLY_MEASUREMENT_KEYS } from '../constants/weekly-update-definition.js';
 import Coach from '../models/coach.model.js';
 import DailyUpdate from '../models/daily-update.model.js';
 import EnrolledClient from '../models/enrolled-client.model.js';
 import WeeklyUpdate from '../models/weekly-update.model.js';
-import { businessDayOf } from '../utils/business-date.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import { roundTo } from '../utils/round.js';
+import { userToday } from '../utils/user-timezone.js';
+import { timezoneOfUserId } from './user-timezone.service.js';
 
 /**
- * Graph Stats (Journey module 9): a member's COMPLETE history, oldest first,
+ * Graph Stats (Journey module 9): a member's recent history (see the caps below), oldest first,
  * as chart points - one per saved Daily Update / submitted Weekly Update, up
- * to today (Asia/Kolkata). Read-only; the member is always the token's user.
+ * to the member's today in their own governing zone ([timezone] from the
+ * request, else looked up - the client's for a coach). Read-only; the member
+ * is always the token's user.
  *
  * Every value is the one persisted with that record when it was saved -
  * nothing is rebuilt from today's diet plan or recalculated here, and a value
@@ -25,10 +27,21 @@ import { roundTo } from '../utils/round.js';
  * disagree.
  */
 
-// ponytail: one response holds the whole history (a few hundred bytes a day,
-// ~365 points a year, served from the client/date indexes). Add cursor pages
-// (and `hasMore`) if a member's history ever reaches tens of thousands.
-const meta = (points) => ({ count: points.length, hasMore: false });
+/**
+ * Charts need a whole series, so Graph Stats is not paged (an approved
+ * exception) - but it is bounded: the newest DAILY_POINT_CAP daily points
+ * (about a year) and WEEKLY_POINT_CAP weekly points (about two years), still
+ * returned oldest first. `meta.hasMore` is true when older points exist
+ * beyond the window. ponytail: no way to read past the window yet; add a
+ * `before=<date>` cursor if members ask for older charts.
+ */
+export const DAILY_POINT_CAP = 365;
+export const WEEKLY_POINT_CAP = 104;
+
+/** The newest [cap] of [docs] (fetched newest first, cap + 1 of them), oldest first. */
+const newestWindow = (docs, cap) => ({ docs: docs.slice(0, cap).reverse(), hasMore: docs.length > cap });
+
+const meta = (points, cap, hasMore) => ({ count: points.length, limit: cap, hasMore });
 
 const DAILY_FIELDS = { _id: 0, date: 1, activity: 1, 'calorieIn.consumed': 1, calorieOut: 1, 'energyBalance.kcal': 1 };
 
@@ -54,13 +67,20 @@ const toDailyPoint = (doc) => {
   };
 };
 
-/** GET /users/me/graph-stats/daily - every saved Daily Update, oldest first. */
-export const getDailyGraphStats = async (userId, { now = new Date() } = {}) => {
-  const today = businessDayOf(now);
+/** GET /users/me/graph-stats/daily - the newest DAILY_POINT_CAP saved Daily Updates, oldest first. */
+export const getDailyGraphStats = async (userId, { now = new Date(), timezone } = {}) => {
+  const tz = timezone ?? (await timezoneOfUserId(userId, now));
+  const today = userToday(now, tz);
   // Index dailyupdate_client_day { clientId, date } serves filter and sort.
-  const docs = await DailyUpdate.find({ clientId: userId, date: { $lte: today } }, DAILY_FIELDS).sort({ date: 1 }).lean();
+  const { docs, hasMore } = newestWindow(
+    await DailyUpdate.find({ clientId: userId, date: { $lte: today } }, DAILY_FIELDS)
+      .sort({ date: -1 })
+      .limit(DAILY_POINT_CAP + 1)
+      .lean(),
+    DAILY_POINT_CAP,
+  );
   const points = docs.map(toDailyPoint);
-  return { timezone: env.businessTimezone, today, points, meta: meta(points) };
+  return { timezone: tz, today, points, meta: meta(points, DAILY_POINT_CAP, hasMore) };
 };
 
 const WEEKLY_FIELDS = {
@@ -83,26 +103,30 @@ const toWeeklyPoint = (doc) => ({
 });
 
 /**
- * GET /users/me/graph-stats/weekly - every submitted Weekly Update, oldest
- * first. [enrollmentIds] (coach reads only) keeps just those cycles.
+ * GET /users/me/graph-stats/weekly - the newest WEEKLY_POINT_CAP submitted
+ * Weekly Updates, oldest first. [enrollmentIds] (coach reads only) keeps just those cycles.
  */
-export const getWeeklyGraphStats = async (userId, { now = new Date(), enrollmentIds } = {}) => {
-  const today = businessDayOf(now);
+export const getWeeklyGraphStats = async (userId, { now = new Date(), enrollmentIds, timezone } = {}) => {
+  const today = userToday(now, timezone ?? (await timezoneOfUserId(userId, now)));
   // Index weekly_update_client_history { clientId, status, reportDate } serves
   // it; several updates may share a day (while testing), so _id breaks ties.
-  const docs = await WeeklyUpdate.find(
-    {
-      clientId: userId,
-      status: 'submitted',
-      reportDate: { $lte: today },
-      ...(enrollmentIds ? { enrollmentId: { $in: enrollmentIds } } : {}),
-    },
-    WEEKLY_FIELDS,
-  )
-    .sort({ reportDate: 1, _id: 1 })
-    .lean();
+  const { docs, hasMore } = newestWindow(
+    await WeeklyUpdate.find(
+      {
+        clientId: userId,
+        status: 'submitted',
+        reportDate: { $lte: today },
+        ...(enrollmentIds ? { enrollmentId: { $in: enrollmentIds } } : {}),
+      },
+      WEEKLY_FIELDS,
+    )
+      .sort({ reportDate: -1, _id: -1 })
+      .limit(WEEKLY_POINT_CAP + 1)
+      .lean(),
+    WEEKLY_POINT_CAP,
+  );
   const points = docs.map(toWeeklyPoint);
-  return { points, meta: meta(points) };
+  return { points, meta: meta(points, WEEKLY_POINT_CAP, hasMore) };
 };
 
 /**

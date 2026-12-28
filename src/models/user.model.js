@@ -179,6 +179,29 @@ const userSchema = new mongoose.Schema(
      * it is only ever read on the user document already loaded).
      */
     activeAppSessionId: { type: mongoose.Schema.Types.ObjectId, default: null },
+    /**
+     * The member's IANA timezone (e.g. America/New_York): the calendar their
+     * "today" is judged in - daily limits, rewards, plan access. Null on
+     * accounts the app has not yet reported a zone for: they are treated as
+     * Asia/Kolkata (DEFAULT_USER_TIMEZONE) without any backfill. Set from the
+     * app's X-Timezone header (src/services/user-timezone.service.js).
+     */
+    timezone: { type: String, default: null },
+    /** 'device' once the app reported it; null while the default applies. */
+    timezoneSource: { type: String, enum: ['device', null], default: null },
+    /**
+     * A reported change waiting for the current local day to end: a new zone
+     * takes over at the member's next local midnight, never mid-day, so a
+     * switch can never open an extra day of limits or rewards.
+     */
+    timezonePending: {
+      type: new mongoose.Schema(
+        { timezone: { type: String, required: true }, effectiveAt: { type: Date, required: true } },
+        { _id: false },
+      ),
+      default: undefined,
+    },
+    timezoneUpdatedAt: { type: Date, default: null },
     migration: { type: migrationSchema, default: () => ({}) },
     /**
      * Present ONLY on accounts that can sign in with a password, i.e. portal

@@ -8,9 +8,7 @@ import { couponActiveExpr, couponStatusFilter, getCouponStatus } from '../utils/
 import { ERROR_CODES, conflict } from '../utils/errors.js';
 import { assertDateOrder } from '../validators/coupon.validator.js';
 import { traced } from '../logging/index.js';
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
+import { pageMeta, pageParams } from '../utils/pagination.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const iso = (date) => (date ? date.toISOString() : null);
@@ -75,9 +73,7 @@ export const buildCouponFilter = ({ search, status, visibility } = {}, at = now(
  */
 export const listCoupons = async (params = {}) => {
   const at = now();
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
   const filter = buildCouponFilter(params, at);
 
   const active = couponActiveExpr(at);
@@ -96,7 +92,7 @@ export const listCoupons = async (params = {}) => {
         },
       },
       { $sort: sort },
-      { $skip: (page - 1) * pageSize },
+      { $skip: skip },
       { $limit: pageSize },
       { $project: { _active: 0, _activeTo: 0, _inactiveTo: 0 } },
     ]),
@@ -107,9 +103,7 @@ export const listCoupons = async (params = {}) => {
   return {
     rows: docs.map((d) => toCoupon(d, admins, at)),
     total,
-    page,
-    pageSize,
-    totalPages: Math.max(1, Math.ceil(total / pageSize)),
+    ...pageMeta(page, pageSize, total),
   };
 };
 

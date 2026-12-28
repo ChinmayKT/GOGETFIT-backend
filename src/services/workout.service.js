@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 
 import Workout, { WORKOUT_TYPES } from '../models/workout.model.js';
 import { ERROR_CODES, badRequest } from '../utils/errors.js';
+import { MAX_PAGE, PAGE_SIZE, pageMeta, pageParams } from '../utils/pagination.js';
 
 /**
  * The Workout master: reads and writes for the admin Workout screens.
@@ -12,9 +13,6 @@ import { ERROR_CODES, badRequest } from '../utils/errors.js';
  * A migrated workout and one added in the portal are the same kind of document.
  * The `legacy` block is exposed as read-only metadata and never written here.
  */
-
-export const MAX_PAGE_SIZE = 100;
-export const DEFAULT_PAGE_SIZE = 25;
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -96,11 +94,9 @@ export const buildWorkoutFilter = ({ search, type, equipment, level, status } = 
   return filter;
 };
 
-/** One page of workouts. Always paginated and capped. Default order is name A-Z. */
+/** One page of workouts: always PAGE_SIZE (25) rows, a larger request clamped. Default order is name A-Z. */
 export const listWorkouts = async (params = {}) => {
-  const page = Math.max(1, Number.parseInt(params.page, 10) || 1);
-  const requested = Number.parseInt(params.pageSize, 10) || DEFAULT_PAGE_SIZE;
-  const pageSize = Math.min(Math.max(1, requested), MAX_PAGE_SIZE);
+  const { page, pageSize, skip } = pageParams(params);
 
   const sortField = SORTABLE[params.sortKey] ?? SORTABLE.name;
   const sortDir = params.sortDir === 'desc' ? -1 : 1;
@@ -110,7 +106,7 @@ export const listWorkouts = async (params = {}) => {
     Workout.find(filter)
       // _id breaks ties so paging is stable where the sort field repeats.
       .sort({ [sortField]: sortDir, _id: sortDir })
-      .skip((page - 1) * pageSize)
+      .skip(skip)
       .limit(pageSize)
       .populate(AUDIT_POPULATE)
       .lean(),
@@ -223,15 +219,13 @@ export const restoreWorkout = async (id, adminId) => {
 
 /**
  * The coach's workout picker (Create Workout Plan → Add to Block): the
- * active workouts, name A-Z, a page at a time - optionally narrowed by
+ * active workouts, name A-Z, a page (PAGE_SIZE) at a time - optionally narrowed by
  * [search] (name, primary and secondary muscle - the admin list's own match,
  * escaped, any case) and by [type] (one of WORKOUT_TYPES, the schema's only
  * category). Only what the picker shows: no audit people, no legacy or
  * migration data. `types` is the schema's category list, for its filters.
  * Read-only.
  */
-const COACH_PAGE_SIZE = 30;
-const COACH_MAX_PAGE_SIZE = 50;
 const COACH_MAX_SEARCH = 100;
 
 const toCoachWorkout = (doc) => ({
@@ -250,14 +244,16 @@ const toCoachWorkout = (doc) => ({
 });
 
 export const listWorkoutsForCoach = async ({ search, type, page, pageSize } = {}) => {
-  const positive = (value, fallback, label) => {
-    if (value === undefined) return fallback;
+  // Malformed page / pageSize is a 400; any size asked for is served as PAGE_SIZE.
+  const positive = (value, label) => {
+    if (value === undefined) return 1;
     const n = Number(value);
     if (!Number.isInteger(n) || n < 1) throw badRequest(ERROR_CODES.VALIDATION_ERROR, `${label} must be a positive integer`);
     return n;
   };
-  const pageNo = positive(page, 1, 'page');
-  const size = Math.min(positive(pageSize, COACH_PAGE_SIZE, 'pageSize'), COACH_MAX_PAGE_SIZE);
+  positive(pageSize, 'pageSize');
+  const pageNo = Math.min(positive(page, 'page'), MAX_PAGE);
+  const size = PAGE_SIZE;
   if (type !== undefined && !WORKOUT_TYPES.includes(type)) {
     throw badRequest(ERROR_CODES.VALIDATION_ERROR, `type must be one of ${WORKOUT_TYPES.join(', ')}`);
   }
@@ -277,7 +273,7 @@ export const listWorkoutsForCoach = async ({ search, type, page, pageSize } = {}
   return {
     items: docs.map(toCoachWorkout),
     types: WORKOUT_TYPES,
-    pagination: { page: pageNo, pageSize: size, total, hasMore: pageNo * size < total },
+    pagination: pageMeta(pageNo, size, total),
   };
 };
 

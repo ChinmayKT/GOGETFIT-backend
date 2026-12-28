@@ -4,6 +4,7 @@ import { assertSessionActive, authenticateToken } from '../services/auth-session
 import { findById } from '../services/user.service.js';
 import { noteAuthFailed, noteAuthenticated } from '../logging/index.js';
 import { noteAppRequest } from '../services/app-activity.service.js';
+import { applyRequestTimezone } from '../services/user-timezone.service.js';
 
 export const requireAuth = async (req, res, next) => {
   try {
@@ -38,6 +39,9 @@ export const requireAuth = async (req, res, next) => {
     // App Analytics: today's activity for an app session - in the background,
     // at most one write per user per day; never delays or fails this request.
     noteAppRequest(req);
+    // The member's timezone (X-Timezone, validated) and today: req.timezone,
+    // req.userToday, and the X-User-Timezone / X-User-Today response headers.
+    applyRequestTimezone(req, res);
     next();
   } catch (error) {
     noteAuthFailed(req, error);

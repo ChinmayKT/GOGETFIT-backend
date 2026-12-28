@@ -9,20 +9,26 @@ import {
   validateCreateWorkoutPlan,
 } from '../services/workout-plan.service.js';
 
+/** A non-empty query string value, else undefined. */
+const q = (req, k) => (typeof req.query[k] === 'string' && req.query[k] !== '' ? req.query[k] : undefined);
+
 /** GET /api/users/me/workout-plan?date=YYYY-MM-DD - the signed-in member's plan that day (default today), or null. */
 export const getMyWorkoutPlan = async (req, res, next) => {
   try {
     const date = typeof req.query.date === 'string' && req.query.date !== '' ? req.query.date : undefined;
-    res.status(200).json({ success: true, data: await getWorkoutPlanForDay(req.user._id, { date }) });
+    res.status(200).json({ success: true, data: await getWorkoutPlanForDay(req.user._id, { date, timezone: req.timezone }) });
   } catch (error) {
     next(error);
   }
 };
 
-/** GET /api/users/me/workout-plans - every workout plan of the signed-in member, latest assigned day first. Scoped to the token's user. */
+/** GET /api/users/me/workout-plans?page= - the signed-in member's workout plans, latest assigned day first, 25 a page. Scoped to the token's user. */
 export const getMyWorkoutPlans = async (req, res, next) => {
   try {
-    res.status(200).json({ success: true, data: await listMyWorkoutPlans(req.user._id) });
+    res.status(200).json({
+      success: true,
+      data: await listMyWorkoutPlans(req.user._id, { timezone: req.timezone, page: q(req, 'page'), pageSize: q(req, 'pageSize') }),
+    });
   } catch (error) {
     next(error);
   }
@@ -37,10 +43,13 @@ export const getUserWorkoutPlansForAdmin = async (req, res, next) => {
   }
 };
 
-/** GET /api/coach/enrollments/:enrollmentId/workout-plans - the workout plans of the client in one of the signed-in coach's own enrollments. */
+/** GET /api/coach/enrollments/:enrollmentId/workout-plans?page= - the workout plans of the client in one of the signed-in coach's own enrollments, 25 a page. */
 export const getCoachClientWorkoutPlans = async (req, res, next) => {
   try {
-    res.status(200).json({ success: true, data: await listWorkoutPlansForCoach(req.user._id, req.params.enrollmentId) });
+    res.status(200).json({
+      success: true,
+      data: await listWorkoutPlansForCoach(req.user._id, req.params.enrollmentId, { page: q(req, 'page'), pageSize: q(req, 'pageSize') }),
+    });
   } catch (error) {
     next(error);
   }
@@ -49,14 +58,13 @@ export const getCoachClientWorkoutPlans = async (req, res, next) => {
 /** GET /api/coach/workout-plans?scope=you|all&page=&pageSize=&search= - the workout-plan library, one tab a page at a time. */
 export const getCoachWorkoutPlanLibrary = async (req, res, next) => {
   try {
-    const q = (k) => (typeof req.query[k] === 'string' && req.query[k] !== '' ? req.query[k] : undefined);
     res.status(200).json({
       success: true,
       data: await listWorkoutPlanLibraryForCoach(req.user._id, {
-        scope: q('scope') ?? 'you',
-        page: q('page'),
-        pageSize: q('pageSize'),
-        search: q('search'),
+        scope: q(req, 'scope') ?? 'you',
+        page: q(req, 'page'),
+        pageSize: q(req, 'pageSize'),
+        search: q(req, 'search'),
       }),
     });
   } catch (error) {

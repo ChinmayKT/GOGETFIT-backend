@@ -152,7 +152,9 @@ test('racing first submissions: still one record', async () => {
 });
 
 test('different days are different records; history is newest first, summaries only, paged', async () => {
-  for (const day of ['2026-10-18', '2026-10-20', '2026-10-19']) {
+  // In calendar order: a day key already used is never reopened by going
+  // back (the day-key floor, docs/timezone.md), so the clock only moves forward.
+  for (const day of ['2026-10-18', '2026-10-19', '2026-10-20']) {
     await logDay(member, day);
     await submitDailyUpdate(member._id, day, { ...body(), calorieOut: body().calorieOut }, { now: noonOn(day) });
   }
@@ -169,15 +171,76 @@ test('different days are different records; history is newest first, summaries o
   assert.equal(item.energyBalance, -926);
   assert.equal(item.status, 'negative');
   assert.equal(item.activity, undefined, 'no full record in the list');
+  // Every page is 25: a smaller limit is no longer honoured, so all 3 come back.
   const page = await get('/api/users/me/daily-updates?limit=2');
-  assert.deepEqual(page.body.data.items.map((i) => i.date), ['2026-10-20', '2026-10-19']);
-  assert.equal(page.body.data.nextCursor, '2026-10-19');
+  assert.deepEqual(page.body.data.items.map((i) => i.date), ['2026-10-20', '2026-10-19', '2026-10-18']);
+  assert.equal(page.body.data.nextCursor, null);
   const rest = await get('/api/users/me/daily-updates?cursor=2026-10-19');
   assert.deepEqual(rest.body.data.items.map((i) => i.date), ['2026-10-18']);
 
   const one = await get('/api/users/me/daily-updates/2026-10-19');
   assert.equal(one.body.data.dailyUpdate.date, '2026-10-19');
   assert.equal((await get('/api/users/me/daily-updates/2026-10-17')).body.data.dailyUpdate, null);
+});
+
+/** [n] consecutive saved days for [user] ending 2026-10-31, inserted directly (fast), oldest first. */
+const seedDailyUpdates = async (n, user = member) => {
+  const days = Array.from({ length: n }, (_, i) => new Date(Date.UTC(2026, 9, 31) - (n - 1 - i) * 86_400_000).toISOString().slice(0, 10));
+  await DailyUpdate.insertMany(days.map((date) => ({
+    clientId: user._id, date, timezone: 'Asia/Kolkata', activity: { weightKg: 80, workoutMinutes: 10, steps: 100 }, submittedAt: new Date(),
+  })));
+  return days;
+};
+
+/** Every page of [path] (cursor to the end), checking each is <= 25. */
+const walk = async (path, user = member) => {
+  const pages = [];
+  let cursor = null;
+  do {
+    const res = await get(`${path}${cursor ? `${path.includes('?') ? '&' : '?'}cursor=${cursor}` : ''}`, user);
+    assert.equal(res.status, 200, JSON.stringify(res.body));
+    assert.ok(res.body.data.items.length <= 25);
+    pages.push(res.body.data.items.map((i) => i.date));
+    cursor = res.body.data.nextCursor;
+  } while (cursor && pages.length < 100);
+  return pages;
+};
+
+test('history pages: 25 by default, an oversized limit clamped to 25, the cursor followed past 90 days', async () => {
+  const days = await seedDailyUpdates(130);
+  await seedDailyUpdates(40, other);
+  for (const qs of ['', '?limit=90', '?limit=1000']) {
+    const res = await get(`/api/users/me/daily-updates${qs}`);
+    assert.equal(res.status, 200, qs);
+    assert.equal(res.body.data.items.length, 25, qs);
+    assert.equal(res.body.data.nextCursor, res.body.data.items[24].date, qs);
+  }
+  assert.equal((await get('/api/users/me/daily-updates?limit=abc')).status, 400);
+  assert.equal((await get('/api/users/me/daily-updates?limit=0')).status, 400);
+
+  const pages = await walk('/api/users/me/daily-updates?limit=90');
+  assert.deepEqual(pages.map((p) => p.length), [25, 25, 25, 25, 25, 5]);
+  assert.deepEqual(pages.flat(), [...days].reverse(), 'every day once (none past 90 lost), only the member\'s');
+});
+
+test('history: a large history (1000 days) walks in pages of <= 25 with no duplicates or gaps', async () => {
+  const days = await seedDailyUpdates(1000);
+  const started = performance.now();
+  const pages = await walk('/api/users/me/daily-updates');
+  console.log(`daily-update history walk: 1000 days in ${pages.length} pages, ${(performance.now() - started).toFixed(1)} ms`);
+  assert.equal(pages.length, 40);
+  assert.ok(pages.every((p) => p.length === 25));
+  assert.deepEqual(pages.flat(), [...days].reverse());
+});
+
+test('coach history pages by 25 through the coach\'s own enrollment; a cursor never opens another coach\'s client', async () => {
+  const days = await seedDailyUpdates(60);
+  const pages = await walk(`/api/coach/enrollments/${enrollment._id}/daily-updates`, coachUser);
+  assert.deepEqual(pages.map((p) => p.length), [25, 25, 10]);
+  assert.deepEqual(pages.flat(), [...days].reverse());
+  const cursor = pages[0][24];
+  assert.equal((await get(`/api/coach/enrollments/${otherEnrollment._id}/daily-updates?cursor=${cursor}`, coachUser)).status, 404);
+  assert.equal((await get(`/api/coach/enrollments/${enrollment._id}/daily-updates?cursor=${cursor}`, otherCoachUser)).status, 404);
 });
 
 test('missing values stay null: a Calorie Out part unavailable', async () => {
@@ -194,7 +257,9 @@ test('only today can be submitted; bad dates and bodies are refused', async () =
   const past = await put('2026-01-01', body());
   assert.equal(past.status, 409);
   assert.equal(past.body.error.code, 'DAILY_UPDATE_DAY_CLOSED');
-  for (const date of ['2026-02-30', 'today', '20-10-2026']) {
+  // (The literal 'today' is no longer malformed: it resolves to the member's
+  // day on the server - docs/timezone.md, user-timezone-daily.test.js.)
+  for (const date of ['2026-02-30', '20-10-2026']) {
     assert.equal((await put(date, body())).status, 400, date);
     assert.equal((await get(`/api/users/me/daily-updates/${date}`)).status, 400, date);
   }

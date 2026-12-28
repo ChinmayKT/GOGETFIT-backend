@@ -20,8 +20,10 @@ const sendFoodList = async (params, res) => {
       pagination: {
         page: result.page,
         pageSize: result.pageSize,
+        limit: result.limit,
         total: result.total,
         totalPages: result.totalPages,
+        hasMore: result.hasMore,
       },
     },
   });

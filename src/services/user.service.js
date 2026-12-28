@@ -1,5 +1,6 @@
 import User from '../models/user.model.js';
 import { calculateAge } from '../utils/age.js';
+import { userTimezoneOf } from '../utils/user-timezone.js';
 
 export const findByNormalizedPhone = (phoneNormalized) =>
   User.findOne({ 'phone.normalized': phoneNormalized });
@@ -111,6 +112,9 @@ export const toPublicUser = (user, age) => ({
   // Unchanged: digits with the country code, as every app version reads it.
   phone: user.phone.normalized,
   phoneDetails: phoneDetailsOf(user.phone),
+  // The IANA zone the member's day is judged in (Asia/Kolkata until the app
+  // reports one). Additive: older app versions ignore it.
+  timezone: userTimezoneOf(user),
   profile: {
     name: user.profile?.name ?? null,
     dateOfBirth: user.profile?.dateOfBirth

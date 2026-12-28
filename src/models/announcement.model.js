@@ -23,6 +23,12 @@ export const ANNOUNCEMENT_PRIORITIES = ['normal', 'important', 'critical'];
 /** Stored. The status shown in the portal (scheduled / active / expired ...) is derived at read time. */
 export const ANNOUNCEMENT_STATES = ['draft', 'published', 'paused'];
 export const ANNOUNCEMENT_STATUSES = ['draft', 'scheduled', 'active', 'paused', 'expired'];
+/**
+ * absolute: [startsAt, endsAt) is one moment for everyone (the original mode).
+ * localTime: localWindow is read in each member's own zone; startsAt / endsAt
+ * are then the server-derived worldwide envelope (see announcement-rules.js).
+ */
+export const ANNOUNCEMENT_SCHEDULE_MODES = ['absolute', 'localTime'];
 export const ANNOUNCEMENT_TIMEZONES = ['Asia/Kolkata', 'Asia/Dubai', 'Europe/London', 'America/New_York', 'America/Los_Angeles', 'UTC'];
 /**
  * Where "Open Offer / Plan Screen" leads: every coach (the app's coach list),
@@ -63,6 +69,19 @@ const actionSchema = new mongoose.Schema(
   { _id: false },
 );
 
+/** A daily wall-clock window over a day range, read in the member's zone. */
+const localWindowSchema = new mongoose.Schema(
+  {
+    /** yyyy-mm-dd, inclusive. */
+    startDay: { type: String, required: true },
+    endDay: { type: String, required: true },
+    /** HH:mm; startTime inclusive, endTime exclusive, endTime after startTime (same day). */
+    startTime: { type: String, required: true },
+    endTime: { type: String, required: true },
+  },
+  { _id: false },
+);
+
 const announcementSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: ANNOUNCEMENT_LIMITS.name },
@@ -79,7 +98,14 @@ const announcementSchema = new mongoose.Schema(
     secondaryAction: { type: actionSchema, required: true },
     audience: { type: String, enum: ANNOUNCEMENT_AUDIENCES, default: 'all' },
     frequency: { type: String, enum: ANNOUNCEMENT_FREQUENCIES, default: 'oncePerUser' },
-    /** UTC instants; startsAt inclusive, endsAt exclusive. Both required once published. */
+    scheduleMode: { type: String, enum: ANNOUNCEMENT_SCHEDULE_MODES, default: 'absolute' },
+    /** localTime only (null otherwise); required to publish a localTime announcement. */
+    localWindow: { type: localWindowSchema, default: null },
+    /**
+     * UTC instants; startsAt inclusive, endsAt exclusive. Both required once
+     * published. For localTime they are derived from localWindow (the outer
+     * envelope: opens first at UTC+14, closes last at UTC-12).
+     */
     startsAt: { type: Date, default: null },
     endsAt: { type: Date, default: null },
     /** The calendar the schedule is read in (oncePerDay days, the portal's date filter). */
@@ -120,7 +146,10 @@ const userStateSchema = new mongoose.Schema(
     userId: { type: mongoose.Schema.Types.ObjectId, ref: 'User', required: true },
     firstSeenAt: { type: Date, default: null },
     lastSeenAt: { type: Date, default: null },
-    /** yyyy-mm-dd of the last impression, in the announcement's timezone. */
+    /**
+     * yyyy-mm-dd of the last impression (or tap): in the announcement's
+     * timezone, or the member's own for a localTime announcement.
+     */
     lastSeenDay: { type: String, default: null },
     lastSessionId: { type: String, default: null },
     impressions: { type: Number, default: 0 },

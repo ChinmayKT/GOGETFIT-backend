@@ -99,17 +99,24 @@ test('ALL: every coach\'s active plans, newest first, no duplicates', async () =
   const res = await list('?scope=all');
   assert.deepEqual(names(res), ['Admin wrote', 'Siri plan', 'Mine new', 'ChinmayDP70.5']);
   assert.equal(res.body.data.items[1].coach.name, 'Siri');
-  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 20, total: 4, hasMore: false });
+  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 4, totalPages: 1, hasMore: false });
 });
 
-test('pages neither repeat nor skip a plan', async () => {
-  const seen = [];
-  for (let page = 1; page <= 4; page += 1) {
-    const res = await list(`?scope=all&pageSize=1&page=${page}`);
-    seen.push(...names(res));
-    assert.equal(res.body.data.pagination.hasMore, page < 4);
+test('pages neither repeat nor skip a plan (25 a page, whatever size is asked)', async () => {
+  // 26 more plans: 30 in ALL, so two pages - and an asked-for size of 1 is still 25.
+  for (let i = 0; i < 26; i += 1) {
+    await plan({ planId: `bulk:${i}`, name: `Bulk ${String(i).padStart(2, '0')}`, coachId: meCoach._id, createdBy: me._id, createdAt: new Date(Date.UTC(2026, 8, 1, 0, i)) });
   }
-  assert.deepEqual(seen, ['Admin wrote', 'Siri plan', 'Mine new', 'ChinmayDP70.5']);
+  const first = await list('?scope=all&pageSize=1');
+  assert.equal(first.body.data.items.length, 25);
+  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 30, totalPages: 2, hasMore: true });
+  const second = await list('?scope=all&pageSize=1&page=2');
+  assert.equal(second.body.data.items.length, 5);
+  assert.equal(second.body.data.pagination.hasMore, false);
+  const seen = [...names(first), ...names(second)];
+  assert.equal(new Set(seen).size, 30, 'no repeats');
+  assert.deepEqual(seen.slice(0, 4), ['Admin wrote', 'Siri plan', 'Mine new', 'Bulk 25']);
+  assert.equal(seen[29], 'ChinmayDP70.5');
   assert.deepEqual((await list('?scope=all&page=9')).body.data.items, []);
 });
 
@@ -118,7 +125,7 @@ test('an empty library is an empty page', async () => {
   const res = await list('?scope=you');
   assert.equal(res.status, 200);
   assert.deepEqual(res.body.data.items, []);
-  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 20, total: 0, hasMore: false });
+  assert.deepEqual(res.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 0, totalPages: 1, hasMore: false });
 });
 
 test('bad parameters are a 400', async () => {
@@ -127,7 +134,8 @@ test('bad parameters are a 400', async () => {
     assert.equal(res.status, 400, qs);
     assert.equal(res.body.error.code, 'VALIDATION_ERROR');
   }
-  assert.equal((await list('?scope=all&pageSize=999')).body.data.pagination.pageSize, 50, 'capped');
+  assert.equal((await list('?scope=all&pageSize=999')).status, 200, 'oversized is clamped, not refused');
+  assert.equal((await list('?scope=all&pageSize=999')).body.data.pagination.pageSize, 25, 'clamped to 25');
 });
 
 test('one plan in full for its preview - its meals, nothing about the client', async () => {
@@ -172,13 +180,16 @@ test('search: by name, any case, trimmed - in YOU only the coach\'s own', async 
   assert.deepEqual(names(await list('?scope=all&search=archived')), []);
 });
 
-test('search narrows before paging and the total', async () => {
-  const first = await list('?scope=all&search=e&pageSize=1');
-  assert.deepEqual(names(first), ['Admin wrote']);
-  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 1, total: 2, hasMore: true });
-  const second = await list('?scope=all&search=e&pageSize=1&page=2');
-  assert.deepEqual(names(second), ['Mine new']);
-  assert.equal(second.body.data.pagination.hasMore, false);
+test('search narrows before paging and the total: a match past page 1 is found', async () => {
+  // 30 newer plans that do not match push the two matches past the first page unsearched.
+  for (let i = 0; i < 30; i += 1) {
+    await plan({ planId: `bulk:${i}`, name: `Bulk ${i}`, coachId: meCoach._id, createdBy: me._id, createdAt: new Date(Date.UTC(2026, 10, 1, 0, i)) });
+  }
+  const unsearched = names(await list('?scope=all'));
+  assert.ok(!unsearched.includes('Admin wrote') && !unsearched.includes('Mine new'), 'not on page 1 unsearched');
+  const first = await list('?scope=all&search=e');
+  assert.deepEqual(names(first), ['Admin wrote', 'Mine new']);
+  assert.deepEqual(first.body.data.pagination, { page: 1, pageSize: 25, limit: 25, total: 2, totalPages: 1, hasMore: false });
 });
 
 test('search text is matched literally, never as a pattern', async () => {

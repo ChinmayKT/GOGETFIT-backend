@@ -147,12 +147,13 @@ test('11. the client cannot choose the level', async () => {
 test('12. pagination', async () => {
   const coach = await seedCoach('LEVEL 4');
   const ids = [];
-  for (let i = 0; i < 5; i += 1) ids.push(String((await seedPlan('LEVEL 4'))._id));
+  for (let i = 0; i < 27; i += 1) ids.push(String((await seedPlan('LEVEL 4'))._id));
 
+  // Any requested size is served as the standard 25.
   const page1 = await plansOf(coach._id, '?page=1&pageSize=2');
-  assert.deepEqual(page1.body.data.plans.map((p) => p.id), ids.slice(0, 2));
-  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 2, total: 5, totalPages: 3 });
-  assert.deepEqual((await plansOf(coach._id, '?page=3&pageSize=2')).body.data.plans.map((p) => p.id), ids.slice(4));
+  assert.deepEqual(page1.body.data.plans.map((p) => p.id), ids.slice(0, 25));
+  assert.deepEqual(page1.body.data.pagination, { page: 1, pageSize: 25, total: 27, totalPages: 2, hasMore: true });
+  assert.deepEqual((await plansOf(coach._id, '?page=2&pageSize=100')).body.data.plans.map((p) => p.id), ids.slice(25));
   assert.equal((await plansOf(coach._id, '?page=0')).status, 400);
 });
 
