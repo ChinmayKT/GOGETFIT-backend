@@ -18,6 +18,7 @@ import { ERROR_CODES, badRequest, conflict, notFound } from '../utils/errors.js'
 import { traced } from '../logging/index.js';
 import { pageMeta, pageParams } from '../utils/pagination.js';
 import { enrollmentStatusOf } from './ambassador-analytics.service.js';
+import { retainedUserFallback } from './retained-user.service.js';
 
 /**
  * Brand Ambassador programme: registration and coupon generation, the
@@ -347,6 +348,8 @@ const userLookup = (localField, as) => [
       pipeline: [{ $project: { 'profile.name': 1, 'profile.email': 1, 'phone.normalized': 1 } }],
     },
   },
+  // A deleted account: the retained name/phone the finance records need.
+  ...retainedUserFallback(localField, as),
   { $unwind: { path: `$${as}`, preserveNullAndEmptyArrays: true } },
 ];
 
@@ -381,6 +384,7 @@ const mobileOf = (u) => (u?.phone?.normalized ? `+${u.phone.normalized}` : null)
 const toAdminAmbassador = (row) => ({
   id: String(row._id),
   name: row.user?.profile?.name ?? null,
+  accountDeleted: row.user?.accountDeleted === true,
   userId: String(row.userId),
   email: row.user?.profile?.email ?? null,
   mobile: mobileOf(row.user),

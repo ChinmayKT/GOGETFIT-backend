@@ -350,8 +350,9 @@ const toCoachClientRow = (doc, now) => ({
         phone: doc.user.phone?.normalized ?? null,
         email: doc.user.profile?.email ?? null,
         legacyUserId: doc.user.legacy?.userId ?? null,
+        accountDeleted: doc.user.accountDeleted === true,
       }
-    : { id: String(doc.userId), name: null, phone: null, email: null, legacyUserId: null },
+    : { id: String(doc.userId), name: null, phone: null, email: null, legacyUserId: null, accountDeleted: false },
   plan: doc.plan
     ? { id: String(doc.plan._id), name: doc.plan.name ?? null, legacyPackageId: doc.plan.legacy?.packageId ?? null }
     : { id: String(doc.planId), name: null, legacyPackageId: null },
@@ -689,6 +690,9 @@ export const getClientEnrollmentsForCoachUser = async (userId, clientUserId, now
 
   const notFoundError = notFound(ERROR_CODES.ENROLLED_CLIENT_NOT_FOUND, 'This member is not one of your clients');
   if (!mongoose.isValidObjectId(clientUserId)) throw notFoundError;
+  // A deleted account is no longer anyone's client (its enrollments remain
+  // transaction records, which coaches do not read).
+  if (!(await User.exists({ _id: clientUserId }))) throw notFoundError;
 
   const docs = await EnrolledClient.aggregate([
     {

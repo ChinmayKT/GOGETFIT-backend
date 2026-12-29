@@ -169,7 +169,9 @@ const userSchema = new mongoose.Schema(
         message: (props) => `roles contains an unknown value: ${props.value}`,
       },
     },
-    status: { type: String, enum: ['active', 'inactive', 'blocked'], default: 'active' },
+    // 'deleting': self-service account deletion has started; the account can no
+    // longer sign in and is removed once the deletion finishes.
+    status: { type: String, enum: ['active', 'inactive', 'blocked', 'deleting'], default: 'active' },
     /**
      * The one mobile-app session (auth_sessions _id) allowed to use this
      * account - customers and coaches alike. Each OTP login replaces it, so

@@ -31,6 +31,8 @@ import CoachMonthlyCapacity from './models/coach-monthly-capacity.model.js';
 import CallRequest from './models/call-request.model.js';
 import RevokedToken from './models/revoked-token.model.js';
 import { ensureTalksIndexes } from './models/talks.models.js';
+import { AccountDeletionEvent, AccountDeletionOperation, RetainedTransactionParty } from './models/account-deletion.model.js';
+import { startAccountDeletionSweep } from './services/account-deletion-sweep.js';
 
 /**
  * Unique indexes are hard database constraints, so they are built at startup
@@ -58,8 +60,12 @@ const ensureIndexes = () =>
     ensureTalksIndexes(),
     // Logged-out pre-session tokens vanish once they would have expired (TTL).
     RevokedToken.syncIndexes(),
+    // Account deletion: one unfinished deletion per account; TTL retention.
+    AccountDeletionOperation.syncIndexes(),
+    AccountDeletionEvent.syncIndexes(),
+    RetainedTransactionParty.syncIndexes(),
   ]);
-  return { processed: 12 };
+  return { processed: 15 };
   }, { rethrow: true });
 
 /**
@@ -123,6 +129,8 @@ const startServer = async () => {
       startupMs: Math.round(Number(process.hrtime.bigint() - startedAt) / 1e6),
     });
     startRetentionSchedule();
+    // Retries unfinished account deletions; clears deletion feedback after 90 days.
+    startAccountDeletionSweep();
   } catch (error) {
     log('fatal', 'APP_START_FAILED', { message: `Failed to start server: ${error.message}`, error: serializeError(error) });
     await disconnectDatabase().catch(() => {});

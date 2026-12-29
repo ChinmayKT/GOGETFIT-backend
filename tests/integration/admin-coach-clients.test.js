@@ -155,7 +155,7 @@ test('each row carries the member, plan, dates, status and every legacy id', asy
   assert.equal(row.hasStarted, true);
   assert.equal(row.status, 'active');
   assert.ok(row.enrollDate && row.startDate && row.endDate);
-  assert.deepEqual(row.user, { id: String(asha._id), name: 'Asha', phone: asha.phone.normalized, email: 'asha@example.com', legacyUserId: 227 });
+  assert.deepEqual(row.user, { id: String(asha._id), name: 'Asha', phone: asha.phone.normalized, email: 'asha@example.com', legacyUserId: 227, accountDeleted: false });
   assert.deepEqual(row.plan, { id: String(plan._id), name: '12 WEEKS GOGETFIT PLAN', legacyPackageId: 15 });
 });
 

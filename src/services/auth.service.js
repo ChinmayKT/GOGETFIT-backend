@@ -1,6 +1,6 @@
 import env from '../config/env.js';
 import logger from '../config/logger.js';
-import { AppError, ERROR_CODES, notFound } from '../utils/errors.js';
+import { AppError, ERROR_CODES, conflict, notFound } from '../utils/errors.js';
 import { PhoneNormalizationError, normalizePhone, parsePhone } from '../utils/phone.js';
 import { openSession } from './auth-session.service.js';
 import { recordAppActivity } from './app-activity.service.js';
@@ -115,6 +115,9 @@ const verifyOtpAndLoginImpl = async (rawPhone, code, countryIso, { userAgent = n
     // for an existing account.
     ({ user, created } = await createOrFindUser({ raw: String(rawPhone).trim(), ...details }));
     if (created) logger.info(`New user created after OTP verification: ${user._id}`);
+  } else if (user.status === 'deleting') {
+    // Self-service deletion has started: no new session may be opened on it.
+    throw conflict(ERROR_CODES.ACCOUNT_DELETION_PENDING, 'This account is being deleted. Please try again in a few minutes.');
   } else if (details) {
     await fillPhoneDetails(user, details);
   }

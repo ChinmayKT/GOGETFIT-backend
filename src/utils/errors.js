@@ -148,6 +148,13 @@ export const ERROR_CODES = {
   CALL_NOT_DONE: 'CALL_NOT_DONE',
   // A member may have only one NOT_DONE callback request at a time.
   CALL_REQUEST_PENDING: 'CALL_REQUEST_PENDING',
+  // Account deletion: a coach with active or upcoming clients; the only admin;
+  // a deletion that has started but not finished yet (the server keeps retrying).
+  COACH_HAS_ACTIVE_CLIENTS: 'COACH_HAS_ACTIVE_CLIENTS',
+  LAST_ADMIN_ACCOUNT: 'LAST_ADMIN_ACCOUNT',
+  ACCOUNT_DELETION_PENDING: 'ACCOUNT_DELETION_PENDING',
+  ACCOUNT_DELETION_NOT_FOUND: 'ACCOUNT_DELETION_NOT_FOUND',
+  COACH_ACCOUNT_DELETED: 'COACH_ACCOUNT_DELETED',
   INTERNAL_ERROR: 'INTERNAL_ERROR',
 };
 

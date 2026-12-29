@@ -68,6 +68,26 @@ export class LocalStorageDriver {
   }
 
   /**
+   * Deletes everything stored under [folder] (e.g. "weekly-updates/<userId>"),
+   * for account deletion. Refuses a top-level folder ("weekly-updates") or
+   * anything outside the storage root, so one bad id can never wipe a whole
+   * feature's files. A folder that does not exist is not an error; any other
+   * failure throws, so the caller retries.
+   */
+  async removeFolder(folder) {
+    const normalized = path.normalize(String(folder ?? '')).replace(/\/+$/, '');
+    const segments = normalized.split('/').filter(Boolean);
+    if (segments.length < 2 || normalized.startsWith('..') || path.isAbsolute(normalized) || segments.includes('..')) {
+      throw new Error('removeFolder needs a folder at least two levels deep inside the storage root');
+    }
+    const target = path.join(this.rootDirectory, normalized);
+    const existed = await fs.stat(target).then(() => true, () => false);
+    await fs.rm(target, { recursive: true, force: true });
+    if (existed) log('info', 'FOLDER_REMOVED', { file: { path: normalized, driver: 'local' } });
+    return existed;
+  }
+
+  /**
    * The driver-level identity of a stored file (here, its path under the
    * storage root, e.g. "coaches/<id>/cover/<hash>.jpg"). Recorded alongside the
    * URL so a future object-storage driver can address the object directly

@@ -120,6 +120,8 @@ const talkEventSchema = new mongoose.Schema(
 );
 talkEventSchema.index({ talksVideoId: 1, userId: 1, kind: 1, day: 1 }, { unique: true, name: 'uniq_talk_event_daily' });
 talkEventSchema.index({ talksVideoId: 1, kind: 1, createdAt: -1 }, { name: 'talk_event_video_kind' });
+// Account deletion re-keys one member's events without scanning the collection.
+talkEventSchema.index({ userId: 1 }, { name: 'talk_event_user' });
 
 const talkAuditLogSchema = new mongoose.Schema(
   {

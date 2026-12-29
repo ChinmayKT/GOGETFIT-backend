@@ -13,6 +13,7 @@ import { storageDayOf, userTimezoneOf } from '../utils/user-timezone.js';
 import { consumeSlots, prepareBooking, seatsForPlan } from './coach-capacity.service.js';
 import { traced } from '../logging/index.js';
 import { pageMeta, pageParams } from '../utils/pagination.js';
+import { retainedUserFallback } from './retained-user.service.js';
 
 export const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -27,6 +28,14 @@ const SORTABLE = {
   amount: 'payment.amount',
   createdAt: 'createdAt',
 };
+
+/**
+ * When the [as] user join found nothing (the account was deleted), takes the
+ * name / phone / email from the restricted retained transaction party, shaped
+ * like the user join, with accountDeleted: true. Admin order and finance
+ * views only - coach views never list a deleted member.
+ */
+export { retainedUserFallback };
 
 /**
  * The display join. Relationships are ids on the document; the names the list
@@ -60,6 +69,9 @@ export const LOOKUP_STAGES = [
       ],
     },
   },
+  // A deleted account: the restricted retained transaction party stands in for
+  // the user, so orders keep their customer (account-deletion.service.js).
+  ...retainedUserFallback('userId', 'user'),
   {
     $lookup: {
       from: 'gogetfitplans',
@@ -88,6 +100,7 @@ export const LOOKUP_STAGES = [
             pipeline: [{ $project: { 'profile.name': 1 } }],
           },
         },
+        ...retainedUserFallback('userId', 'user'),
         { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } },
       ],
     },
@@ -137,6 +150,8 @@ export const toListRow = (doc, now = new Date()) => ({
         /** The member's governing IANA zone (Asia/Kolkata until the app reports one). */
         timezone: userTimezoneOf(doc.user, now),
         timezoneSource: doc.user.timezoneSource ?? null,
+        /** The member deleted their account; name / phone come from the retained record. */
+        accountDeleted: doc.user.accountDeleted === true,
       }
     : null,
   coach: doc.coach
@@ -327,7 +342,8 @@ export const listEnrolledClients = async (params = {}, now = new Date()) => {
     const rx = new RegExp(escapeRegex(term), 'i');
     // Name and phone live on the member, so only that join runs before the
     // search; the full display join runs after paging, on 25 rows.
-    pipeline.push(LOOKUP_STAGES[0], { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } }, {
+    // A deleted member's retained name/phone stays searchable for finance.
+    pipeline.push(LOOKUP_STAGES[0], ...retainedUserFallback('userId', 'user'), { $unwind: { path: '$user', preserveNullAndEmptyArrays: true } }, {
       $match: {
         $or: [
           { 'payment.transactionId': rx },

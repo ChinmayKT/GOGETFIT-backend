@@ -31,6 +31,8 @@ const shareEventSchema = new mongoose.Schema(
 );
 
 shareEventSchema.index({ createdAt: 1 });
+// Account deletion re-keys one member's taps without scanning the collection.
+shareEventSchema.index({ userId: 1 }, { name: 'share_event_user' });
 
 export const ShareEvent = mongoose.model('ShareEvent', shareEventSchema);
 export default ShareEvent;

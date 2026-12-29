@@ -134,7 +134,13 @@ import {
   getUserDietPlansForAdmin,
   postAdminEnrollmentDietPlan,
 } from '../controllers/diet-plan.controller.js';
+import {
+  getAdminAccountDeletionExport,
+  getAdminAccountDeletionRecords,
+  getAdminAccountDeletions,
+} from '../controllers/account-deletion.controller.js';
 import { requireAuth, requireRole } from '../middleware/auth.middleware.js';
+import { rateLimit } from '../middleware/rate-limit.middleware.js';
 import { ERROR_CODES, notFound } from '../utils/errors.js';
 import {
   listShareContents,
@@ -356,6 +362,12 @@ router.get('/ambassadors/:id/activity', getAdminAmbassadorActivity);
 router.get('/ambassador-referrals/:id', getAdminReferral);
 // Brand Ambassador Analytics: coupon usage, enrollments and revenue (read-only).
 router.get('/ambassador-analytics', getAdminAmbassadorAnalytics);
+// Account Deletions (read-only, anonymous): KPIs, reasons, trend, records, CSV export.
+const deletionAnalyticsLimit = rateLimit({ limit: 120, windowMs: 60 * 1000, keys: (req) => [`admin-deletions:${req.user._id}`] });
+const deletionExportLimit = rateLimit({ limit: 10, windowMs: 60 * 60 * 1000, keys: (req) => [`admin-deletions-export:${req.user._id}`] });
+router.get('/account-deletions', deletionAnalyticsLimit, getAdminAccountDeletions);
+router.get('/account-deletions/records', deletionAnalyticsLimit, getAdminAccountDeletionRecords);
+router.get('/account-deletions/export', deletionExportLimit, getAdminAccountDeletionExport);
 // App Analytics: distinct active app users (DAU / WAU / MAU) and the platform split (read-only).
 router.get('/app-analytics', async (_req, res, next) => {
   try {

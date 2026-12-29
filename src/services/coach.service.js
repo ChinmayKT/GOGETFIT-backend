@@ -18,6 +18,7 @@ import {
 } from './coach-capacity.service.js';
 import { traced } from '../logging/index.js';
 import { pageMeta, pageParams } from '../utils/pagination.js';
+import { withRetainedUsers } from './retained-user.service.js';
 
 const escapeRegex = (value) => String(value).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
@@ -57,6 +58,7 @@ export const toCoachUser = (user) =>
         profilePicture: user.profile?.profilePicture ?? null,
         roles: Array.isArray(user.roles) ? user.roles : [],
         status: user.status ?? null,
+        accountDeleted: user.accountDeleted === true,
       }
     : null;
 
@@ -110,7 +112,10 @@ export const toCoach = (doc, user) => ({
   updatedAt: doc.updatedAt ? doc.updatedAt.toISOString() : null,
 });
 
-const loadUser = (userId) => User.findById(userId, USER_SUMMARY_PROJECTION).lean();
+const loadUser = async (userId) => {
+  const users = await withRetainedUsers([userId], await User.find({ _id: userId }, USER_SUMMARY_PROJECTION).lean());
+  return users[0] ?? null;
+};
 
 const alreadyCoach = () => conflict(ERROR_CODES.COACH_ALREADY_EXISTS, 'This user is already a coach');
 
@@ -229,6 +234,15 @@ export const getCoachById = async (id) => {
 const updateCoachImpl = async (id, patch, adminId) => {
   if (!mongoose.isValidObjectId(id)) return null;
 
+  // A coach who deleted their account keeps an inactive Coach record for past
+  // sales only: it can never be switched back on (there is no person behind it).
+  if (patch.status === 'active') {
+    const current = await Coach.findById(id, { userId: 1 }).lean();
+    if (current && !(await User.exists({ _id: current.userId }))) {
+      throw conflict(ERROR_CODES.COACH_ACCOUNT_DELETED, 'This coach deleted their account and cannot be reactivated.');
+    }
+  }
+
   const update = { updatedBy: adminId };
   for (const [key, value] of Object.entries(patch.profile ?? {})) {
     update[`profile.${key}`] = value;
@@ -320,10 +334,12 @@ export const listCoaches = async (params = {}) => {
   ]);
 
   // One query for the page's users, joined in memory.
-  const users = await User.find(
-    { _id: { $in: docs.map((doc) => doc.userId) } },
-    USER_SUMMARY_PROJECTION,
-  ).lean();
+  // A coach who deleted their account keeps the Coach record (their sales
+  // point at it): show the retained name, marked deleted.
+  const users = await withRetainedUsers(
+    docs.map((doc) => doc.userId),
+    await User.find({ _id: { $in: docs.map((doc) => doc.userId) } }, USER_SUMMARY_PROJECTION).lean(),
+  );
   const byId = new Map(users.map((user) => [String(user._id), user]));
 
   return {

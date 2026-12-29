@@ -113,7 +113,7 @@ export const memberPlanStates = (docs, now = new Date(), timeZone) => {
  * started plans (any coach), which are loaded either way.
  */
 export const loadCoachPlanStates = async (coachId, now = new Date(), { unstartedOnly = false } = {}) => {
-  const coachDocs = await EnrolledClient.find(
+  const loadedDocs = await EnrolledClient.find(
     unstartedOnly
       ? {
         coachId,
@@ -124,7 +124,7 @@ export const loadCoachPlanStates = async (coachId, now = new Date(), { unstarted
       : { coachId, isDeleted: { $ne: true } },
     QUEUE_FIELDS,
   ).lean();
-  const memberIds = [...new Set(coachDocs.map((d) => String(d.userId)))];
+  const memberIds = [...new Set(loadedDocs.map((d) => String(d.userId)))];
   const [others, zones] = await Promise.all([
     memberIds.length
       ? EnrolledClient.find(
@@ -136,6 +136,9 @@ export const loadCoachPlanStates = async (coachId, now = new Date(), { unstarted
     timezonesOfUsers(memberIds, now),
   ]);
 
+  // A member whose account was deleted has no User (zones has no entry): their
+  // enrollments stay as transaction records but leave the coach's roster.
+  const coachDocs = loadedDocs.filter((d) => zones.has(String(d.userId)));
   const byMember = new Map();
   for (const doc of [...coachDocs, ...others]) {
     const key = String(doc.userId);

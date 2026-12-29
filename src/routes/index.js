@@ -1,5 +1,6 @@
 import { Router } from 'express';
 
+import accountRoutes from './account.routes.js';
 import adminRoutes from './admin.routes.js';
 import ambassadorRoutes from './ambassador.routes.js';
 import authRoutes from './auth.routes.js';
@@ -23,6 +24,8 @@ const router = Router();
 
 router.use('/auth', authRoutes);
 router.use('/users', userRoutes);
+// The signed-in account itself: self-service deletion.
+router.use('/account', accountRoutes);
 // Member-facing template reads. The admin CRUD stays under /admin.
 router.use('/free-diet-plans', freeDietPlanRoutes);
 // The Food database, read-only, any signed-in user. Food management stays under /admin.
